@@ -456,7 +456,7 @@ func _sidebar() -> Control:
 	wv.add_child(_side_cash_l)
 	who.add_child(wv)
 	v.add_child(Glass.margin(who, 6, 0, 0, 12))
-	var sc := ScrollContainer.new()
+	var sc := TouchScroll.new()
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_side_scroll = sc

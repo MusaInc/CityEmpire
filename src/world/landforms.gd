@@ -630,7 +630,7 @@ func _trees(f: Dictionary) -> void:
 			if e > 5.0 and e < 14.0 and _beach_dist(f, q) > 6.0:
 				add_plant.call("grass_tuft", q, rng.randf_range(0.9, 1.5))
 	for sp: String in by_sp:
-		TreeKit.instance_batch(self, sp, by_sp[sp], 900.0, true, 46.0)
+		TreeKit.instance_batch(self, sp, by_sp[sp], 900.0, true, 120.0)
 		if TreeImpostors.ready():
 			TreeImpostors.place(self, {sp: by_sp[sp]}, 880.0, 2600.0)
 	FoliageKit.place(self, plant, 240.0)

@@ -5,12 +5,14 @@ extends ScrollContainer
 ## end of a drag never counts as a tap on the button under it
 ## (EmpireStyle.tap_block_until). Mouse wheel works as usual.
 
-const DEADZONE := 10.0
+const DEADZONE := 12.0
 const FRICTION := 4.5
 
 var _finger_id := -1
 var _dragging := false
-var _travel := 0.0
+var _start_pos := Vector2.ZERO
+var _axis := 0
+var _suppress_tap := false
 var _vel := 0.0
 var _last_t := 0
 
@@ -46,38 +48,69 @@ func _is_occluded(pos: Vector2) -> bool:
 	return false
 
 
+func _block_tap() -> void:
+	EmpireStyle.tap_block_until = Time.get_ticks_msec() + 180
+
+
 func _input(e: InputEvent) -> void:
 	if not is_visible_in_tree():
+		_finger_id = -1
+		_dragging = false
+		_vel = 0.0
 		return
+
 	if e is InputEventScreenTouch:
 		var t := e as InputEventScreenTouch
 		if t.pressed:
 			if _finger_id < 0 and get_global_rect().has_point(t.position) and not _is_occluded(t.position):
+				_suppress_tap = absf(_vel) > 20.0
 				_finger_id = t.index
 				_dragging = false
-				_travel = 0.0
+				_start_pos = t.position
+				_axis = 0
 				_vel = 0.0
 				_last_t = Time.get_ticks_msec()
+				if _suppress_tap:
+					_block_tap()
 		elif t.index == _finger_id:
+			if _dragging or _suppress_tap:
+				_block_tap()
 			if _dragging:
-				EmpireStyle.tap_block_until = Time.get_ticks_msec() + 180
 				get_viewport().set_input_as_handled()
+			if Time.get_ticks_msec() - _last_t > 100:
+				_vel = 0.0
 			_finger_id = -1
 			_dragging = false
+			_suppress_tap = false
+			_axis = 0
+
 	elif e is InputEventScreenDrag and _finger_id >= 0:
 		var d := e as InputEventScreenDrag
 		if d.index != _finger_id:
 			return
-		_travel += absf(d.relative.y)
-		if not _dragging and _travel > DEADZONE:
-			_dragging = true
-		if _dragging:
-			scroll_vertical = int(scroll_vertical - d.relative.y)
-			var now := Time.get_ticks_msec()
-			var dt := maxf(float(now - _last_t) / 1000.0, 0.008)
-			_vel = lerpf(_vel, -d.relative.y / dt, 0.5)
-			_last_t = now
-			get_viewport().set_input_as_handled()
+
+		var displacement := d.position - _start_pos
+
+		if _axis == 0 and displacement.length() > DEADZONE:
+			_axis = 1 if absf(displacement.y) >= absf(displacement.x) else 2
+			_suppress_tap = true
+			_block_tap()
+			propagate_notification(Control.NOTIFICATION_SCROLL_BEGIN)
+
+		if _suppress_tap:
+			_block_tap()
+
+		if _axis != 1:
+			return
+
+		_dragging = true
+		scroll_vertical = int(scroll_vertical - d.relative.y)
+		var now := Time.get_ticks_msec()
+		var dt := maxf(float(now - _last_t) / 1000.0, 0.008)
+		_vel = lerpf(_vel, -d.relative.y / dt, 0.5)
+		_vel = clampf(_vel, -2400.0, 2400.0)
+		_last_t = now
+		get_viewport().set_input_as_handled()
 
 
 func _process(dt: float) -> void:
@@ -87,3 +120,8 @@ func _process(dt: float) -> void:
 		return
 	scroll_vertical = int(scroll_vertical + _vel * dt)
 	_vel *= exp(-FRICTION * dt)
+
+
+## A finger that has started scrolling must never activate a button.
+func blocks_tap() -> bool:
+	return _finger_id >= 0 and (_dragging or _suppress_tap)

@@ -11,8 +11,8 @@ extends Node3D
 ## spot limit, with slots available for vehicle lamps and signs.
 
 const COUNT := 6
-const RANGE := 70.0
-const EVERY := 0.3
+const RANGE := 95.0
+const EVERY := 0.15
 const WET_ROAD_LIGHTS := 4
 const SHADOW_RANGE := 24.0
 
@@ -53,16 +53,16 @@ func setup(p_worlds: Array, p_camera_fn: Callable) -> void:
 		l.light_energy = 5.3
 		l.light_indirect_energy = 0.0
 		l.light_specular = 0.35
-		l.spot_range = 17.0
-		l.spot_angle = 52.0
-		l.spot_angle_attenuation = 1.05
-		l.spot_attenuation = 1.12
+		l.spot_range = 32.0
+		l.spot_angle = 64.0
+		l.spot_angle_attenuation = 0.75
+		l.spot_attenuation = 0.95
 		l.shadow_enabled = false
 		l.shadow_bias = 0.045
 		l.shadow_normal_bias = 0.78
 		l.distance_fade_enabled = true
-		l.distance_fade_begin = RANGE - 10.0
-		l.distance_fade_length = 10.0
+		l.distance_fade_begin = RANGE - 25.0
+		l.distance_fade_length = 25.0
 		l.visible = false
 		l.rotation = Vector3(-PI * 0.5, 0, 0)   # straight down
 		add_child(l)
@@ -105,8 +105,8 @@ func _process(dt: float) -> void:
 	var range_sq := RANGE * RANGE
 	for w: CityWorld in worlds:
 		var k0 := Vector2i(floori(cam.x / CityWorld.CHUNK), floori(cam.z / CityWorld.CHUNK))
-		for dz in range(-1, 2):
-			for dx in range(-1, 2):
+		for dz in range(-ceili((RANGE + 8.0) / CityWorld.CHUNK), ceili((RANGE + 8.0) / CityWorld.CHUNK) + 1):
+			for dx in range(-ceili((RANGE + 8.0) / CityWorld.CHUNK), ceili((RANGE + 8.0) / CityWorld.CHUNK) + 1):
 				var key := k0 + Vector2i(dx, dz)
 				var items: Array = w.call("chunk_lamps", key) if w.has_method("chunk_lamps") else w.chunk_props(key)
 				for p in items:
@@ -152,9 +152,9 @@ func _process(dt: float) -> void:
 			l.look_at(l.global_position + Vector3.DOWN + roadward * 0.18, Vector3.FORWARD)
 			var district: String = cand[i][3]
 			l.light_color = Color(1.0, 0.76, 0.52).lerp(Color(0.91, 0.95, 1.0), _lamp_temperature(head, district))
-			l.light_energy = smoothstep(0.24, 0.70, night_level) * float(DISTRICT_ENERGY.get(district, 8.2))
-			l.spot_range = 22.0 if district in ["airport", "docks"] else 20.5
-			l.spot_angle = 56.0 if district in ["cbd", "midtown", "airport"] else 51.0
+			l.light_energy = smoothstep(0.24, 0.70, night_level) * float(DISTRICT_ENERGY.get(district, 8.2)) * 1.30
+			l.spot_range = 36.0 if district in ["airport", "docks"] else 32.0
+			l.spot_angle = 68.0 if district in ["cbd", "midtown", "airport"] else 64.0
 			# One local shadow pool on Medium or High. The other lamps
 			# keep the rendered street coverage without extra shadow maps.
 			l.shadow_enabled = i == 0 and Settings.quality >= Settings.Quality.MEDIUM and float(cand[i][0]) < SHADOW_RANGE * SHADOW_RANGE

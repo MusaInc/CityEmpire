@@ -33,7 +33,7 @@ void fragment() {
 	if (mode == 0) {
 		// A broad, soft throw (most of it at the lamp, a long tail to the
 		// edge) rather than a hot spot under the lantern.
-		a = (pow(clamp(1.0 - r, 0.0, 1.0), 1.5) * 0.3 + pow(clamp(1.0 - r, 0.0, 1.0), 4.0) * 0.18);
+		a = (pow(clamp(1.0 - r, 0.0, 1.0), 1.25) * 0.38 + pow(clamp(1.0 - r, 0.0, 1.0), 3.0) * 0.20);
 		a *= 1.0 + 0.6 * wetness;  // wet streets throw more of it back
 		a *= COLOR.r;              // ground far below the lantern (CityWorld._pool_arrays)
 		// Near the camera the lamps are real lights (LampLights: they fall on
@@ -41,7 +41,7 @@ void fragment() {
 		// pool only carries the far streets.
 		vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float near_fade = smoothstep(near_real * 0.72, near_real + 0.01, distance(wp, CAMERA_POSITION_WORLD));
-		a *= mix(0.32, 1.0, near_fade);
+		a *= mix(0.85, 1.0, near_fade);
 	} else {
 		a = pow(clamp(1.0 - r, 0.0, 1.0), 3.0) * (0.9 + 0.5 * rain);
 	}

@@ -133,7 +133,11 @@ vec3 shore_look(vec3 c, vec2 p, float y, float fp, float near, float tone, vec3 
 
 #include "res://src/world/shaders/mirror_clip.gdshaderinc"
 
+instance uniform float bridge_lit_length = 0.0;
+varying vec2 bridge_local_xz;
+
 void vertex() {
+    bridge_local_xz = VERTEX.xz;
 	mirror_clip_vertex(VERTEX, MODEL_MATRIX, INV_VIEW_MATRIX);
 	v_kind = floor(COLOR.a * 8.0);   // (kinds stored as (k + 0.5) / 8: an alpha of 0 is dropped)
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -398,5 +402,34 @@ void fragment() {
 		float sp = rain_splash(p, v_dist, aa, rain, TIME);
 		emit += mix(sky_horizon * 0.9 + vec3(0.12), vec3(0.55, 0.42, 0.3), night) * sp * (0.55 + 0.45 * max(puddle, surface_wet));
 	}
-	EMISSION = emit;
+	// Persistent bridge lighting, independent of the camera light pool.
+    if (bridge_lit_length > 18.0) {
+        float along = bridge_local_xz.x;
+        float across = bridge_local_xz.y;
+
+        float last_lamp = 18.0 + 36.0 *
+            max(ceil((bridge_lit_length - 18.0) / 36.0) - 1.0, 0.0);
+
+        float nearest_lamp = clamp(
+            18.0 + floor((along - 18.0) / 36.0 + 0.5) * 36.0,
+            18.0, last_lamp);
+
+        float longitudinal = exp(
+            -pow((along - nearest_lamp) / 16.0, 2.0));
+
+        float lateral = exp(
+            -pow((abs(across) - 7.0) / 8.5, 2.0));
+
+        float ends = smoothstep(0.0, 12.0, along) *
+            (1.0 - smoothstep(
+                bridge_lit_length - 12.0,
+                bridge_lit_length, along));
+
+        float illumination = 0.18 + 0.85 * longitudinal * lateral;
+
+        emit += albedo * vec3(0.95, 0.97, 1.0) *
+            illumination * ends * smoothstep(0.20, 0.65, night);
+    }
+
+    EMISSION = emit;
 }

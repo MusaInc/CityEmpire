@@ -225,7 +225,12 @@ static func _air_steer(v: Vector3, c: Controls, p: SwingParams, h: float) -> Vec
 	if c.everyday:
 		# A hop keeps its takeoff momentum, with only a small correction in flight.
 		var limit := INDOOR_SPEED if c.indoors else p.player_run_speed
-		var flat := Vector3(v.x, 0.0, v.z).move_toward(m.limit_length(1.0) * limit, 3.15 * h)
+		var target_speed := _everyday_target_speed(
+			ml, limit, c.walk_speed_scale
+		)
+		var flat := Vector3(v.x, 0.0, v.z).move_toward(
+			m.normalized() * target_speed, 3.15 * h
+		)
 		return Vector3(flat.x, v.y, flat.z)
 	if c.turn_assist:
 		v = _turn(v, m, p.air_turn_rate, h)
@@ -310,35 +315,137 @@ static func _ground_move(v: Vector3, c: Controls, p: SwingParams, h: float) -> V
 
 ## The inner stick range is a walk. A fast change of direction spends
 ## some forward speed on turning, and an about-face needs a braking step.
-static func _everyday_move(v: Vector3, m: Vector3, top: float, indoors: bool, dt: float, pace: float) -> Vector3:
-	var speed := v.length()
-	var strength := m.length()
-	if strength < 0.035:
-		return v.move_toward(Vector3.ZERO, (10.5 + speed * 2.35) * dt)
-	# Smooth analogue walk -> brisk walk -> jog -> sprint curve with fine indoor precision.
-	var walk_t := clampf((strength - 0.035) / 0.545, 0.0, 1.0)
-	var walk_speed := lerpf(0.42, 1.85, pow(walk_t, 1.08))
+static func _everyday_target_speed(
+		strength: float, top: float, pace: float) -> float:
+	strength = clampf(strength, 0.0, 1.0)
+
+	if strength <= 0.035:
+		return 0.0
+
+	var walk_t := clampf(
+		(strength - 0.035) / 0.545, 0.0, 1.0
+	)
+
+	var walk_speed := lerpf(
+		0.42, 1.85, pow(walk_t, 1.08)
+	)
+
 	var run_input := smoothstep(0.54, 1.0, strength)
-	var desired_speed := lerpf(walk_speed, top, run_input) * pace
-	var wish := m / strength
-	var run := smoothstep(1.6, 5.0, speed)
-	var accel := lerpf(9.8, 15.2, run)
-	if speed < 0.25:
-		return v.move_toward(wish * desired_speed, accel * dt)
+	var onset := smoothstep(0.035, 0.12, strength)
+
+	return minf(
+		lerpf(walk_speed, top, run_input), top
+	) * maxf(pace, 0.0) * onset
+
+
+## Everyday traversal: responsive analogue control with speed-dependent
+## acceleration, braking, turning and lateral acceleration limits.
+static func _everyday_move(
+		v: Vector3, m: Vector3, top: float,
+		indoors: bool, dt: float, pace: float) -> Vector3:
+
+	if dt <= 0.0:
+		return v
+
+	var speed := v.length()
+	var strength := clampf(m.length(), 0.0, 1.0)
+	var running := smoothstep(1.6, 5.0, speed)
+
+	# Controlled braking when the stick is released.
+	if strength <= 0.035 or pace <= 0.0:
+		var braking := 9.5 + speed * 1.9
+
+		if indoors:
+			braking *= 1.12
+
+		return v.move_toward(
+			Vector3.ZERO, braking * dt
+		)
+
+	var wish := m.normalized()
+	var desired := _everyday_target_speed(
+		strength, top, pace
+	)
+
+	# Lower initial acceleration makes the first step
+	# feel weighted without adding an input delay.
+	var acceleration := lerpf(9.0, 14.2, running)
+
+	if indoors:
+		acceleration *= 1.08
+
+	if speed < 0.20:
+		return v.move_toward(
+			wish * desired, acceleration * dt
+		)
+
 	var heading := v / speed
-	var angle := heading.signed_angle_to(wish, Vector3.UP)
+	var angle := heading.signed_angle_to(
+		wish, Vector3.UP
+	)
 	var turn_size := absf(angle)
-	if speed > 1.05 and turn_size > deg_to_rad(118.0):
-		return v.move_toward(Vector3.ZERO, (15.5 + speed * 2.1) * dt)
-	var rate := lerpf(16.0, 4.8, run) * (1.20 if indoors else 1.0)
-	heading = heading.rotated(Vector3.UP, clampf(angle, -rate * dt, rate * dt))
-	var corner := smoothstep(0.34, 1.9, turn_size) * run
-	desired_speed *= 1.0 - corner * 0.50
-	var decel := lerpf(13.0, 20.0, corner)
-	# A doorway changes the speed cap mid-stride. Ease into the new pace.
+
+	# Brake progressively for major direction reversals.
+	# Never accelerate backwards through an existing stride.
+	var reverse := smoothstep(
+		deg_to_rad(100.0),
+		deg_to_rad(155.0),
+		turn_size
+	)
+
+	if speed > 0.8 and reverse > 0.85:
+		var reverse_brake := 14.0 + speed * 2.0
+		return v.move_toward(
+			Vector3.ZERO, reverse_brake * dt
+		)
+
+	# Walking turns remain quick; running turns carry weight.
+	var turn_rate := lerpf(
+		8.8, 4.8,
+		smoothstep(1.4, 5.5, speed)
+	)
+
+	if indoors:
+		turn_rate = lerpf(11.0, 4.8, running)
+
+	# Limit lateral acceleration at higher speeds.
+	var lateral_limit := lerpf(11.0, 17.0, running)
+	turn_rate = minf(
+		turn_rate,
+		lateral_limit / maxf(speed, 0.25)
+	)
+
+	# Spend forward momentum before negotiating a sharp corner.
+	var corner := smoothstep(
+		deg_to_rad(20.0),
+		deg_to_rad(110.0),
+		turn_size
+	)
+
+	var corner_loss := lerpf(0.12, 0.48, running)
+	desired *= 1.0 - corner * corner_loss
+	desired *= 1.0 - reverse * 0.65
+
+	heading = heading.rotated(
+		Vector3.UP,
+		clampf(angle, -turn_rate * dt, turn_rate * dt)
+	).normalized()
+
+	var deceleration := lerpf(
+		11.0, 18.0, corner
+	)
+
+	# Entering a building should not abruptly destroy momentum.
 	if speed > top * pace + 0.15 and turn_size < 0.45:
-		decel = 10.0
-	return heading * move_toward(speed, desired_speed, (accel if desired_speed > speed else decel) * dt)
+		deceleration = 9.5
+
+	var change_rate := acceleration if desired > speed else deceleration
+
+	var next_speed := move_toward(
+		speed, desired, change_rate * dt
+	)
+
+	return heading * next_speed
 
 
 ## Automatic web pull (fraction of reel_in_speed) – there are no reel buttons.

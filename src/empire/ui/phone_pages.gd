@@ -554,6 +554,7 @@ static func scroller(body: VBoxContainer, sep := 22) -> VBoxContainer:
 ## A sideways strip of cards.
 static func carousel(sep := 16, h := 0.0) -> Array:
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL

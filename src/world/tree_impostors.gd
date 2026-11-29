@@ -51,29 +51,51 @@ static func mesh(species: String) -> ArrayMesh:
 
 
 ## One MultiMesh per species of `list` ([species, Transform3D]) under root.
-static func place(root: Node3D, by_species: Dictionary, begin: float, end: float) -> void:
+static func place(
+		root: Node3D, by_species: Dictionary,
+		begin: float, end: float) -> void:
+
 	for sp: String in by_species:
 		var m := mesh(sp)
 		var xfs: Array = by_species[sp]
+
 		if m == null or xfs.is_empty():
 			continue
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = m
-		mm.instance_count = xfs.size()
-		for j in xfs.size():
-			mm.set_instance_transform(j, xfs[j])
-		var mi := MultiMeshInstance3D.new()
-		mi.name = "TreeImpostors_" + sp
-		mi.multimesh = mm
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		# Fades in over the band the real trees fade out in (TreeKit.FADE before
-		# their `ends_at`, which callers pass as begin + 20).
-		var fb := begin + 20.0
-		var pad := mm.get_aabb().size.length() * 0.5 + 4.0
-		mi.visibility_range_begin = maxf(0.0, fb - TreeKit.FADE - pad) if begin > 0.0 else 0.0
-		if begin > 0.0:
-			mi.set_instance_shader_parameter("lod_fade_in", Vector2(fb - TreeKit.FADE, fb))
-		mi.set_instance_shader_parameter("lod_fade_out", Vector2(maxf(0.0, end - 80.0), end))
-		mi.visibility_range_end = end + pad
-		root.add_child(mi)
+
+		for batch: Array in TreeKit.spatial_batches(xfs, 192.0):
+			var mi := MultiMeshInstance3D.new()
+			mi.name = "TreeImpostors_" + sp
+
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = m
+			mm.instance_count = batch.size()
+
+			for j in batch.size():
+				mm.set_instance_transform(j, batch[j])
+
+			mi.multimesh = mm
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+			var pad := mm.get_aabb().size.length() * 0.5 + 8.0
+			var fb := begin + 20.0
+
+			if begin > 0.0:
+				var fade_start := maxf(0.0, fb - TreeKit.FADE)
+
+				mi.visibility_range_begin = maxf(
+					0.0, fade_start - pad
+				)
+
+				mi.set_instance_shader_parameter(
+					"lod_fade_in",
+					Vector2(fade_start, fb)
+				)
+
+			mi.set_instance_shader_parameter(
+				"lod_fade_out",
+				Vector2(maxf(0.0, end - 100.0), end)
+			)
+
+			mi.visibility_range_end = end + pad
+			root.add_child(mi)

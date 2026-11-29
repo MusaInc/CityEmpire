@@ -15,6 +15,8 @@ uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
 uniform float alpha_cut = 0.42;
 uniform float wind = 1.0;
 
+#include "res://src/world/shaders/lod_fade.gdshaderinc"
+
 varying vec3 v_wp;
 varying float v_h;
 varying vec2 v_card;
@@ -24,6 +26,7 @@ float hash2(vec2 p) {
 }
 
 void vertex() {
+	v_lod_d = lod_fade_dist(MODEL_MATRIX, MAIN_CAM_INV_VIEW_MATRIX);
 	vec3 origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float h = COLOR.r;
@@ -38,6 +41,9 @@ void vertex() {
 }
 
 void fragment() {
+	if (lod_fade_discard(FRAGCOORD.xy)) {
+		discard;
+	}
 	vec4 a = texture(atlas, UV);
 	// Fray the card's border: leafy noise eats the outer 30 %.
 	vec2 c = v_card * 2.0 - 1.0;

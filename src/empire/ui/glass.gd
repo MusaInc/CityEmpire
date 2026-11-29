@@ -403,7 +403,19 @@ static func margin(child: Control, l := 0, t := 0, r := 0, b := 0) -> MarginCont
 # ------------------------------------------------------------- feedback
 ## Every tap answers: the control dips (spring back), a light haptic on
 ## devices, the click sound – and a drag that scrolled a list isn't a tap.
+static func _tap_blocked(b: BaseButton) -> bool:
+	if Time.get_ticks_msec() < EmpireStyle.tap_block_until:
+		return true
+	var n: Node = b.get_parent()
+	while n != null:
+		if n is TouchScroll and (n as TouchScroll).blocks_tap():
+			return true
+		n = n.get_parent()
+	return false
+
+
 static func feedback(b: BaseButton, cb: Callable, sound := true) -> void:
+	b.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
 	b.button_down.connect(func():
 		b.pivot_offset = b.size * 0.5
 		var tw := b.create_tween()
@@ -412,7 +424,7 @@ static func feedback(b: BaseButton, cb: Callable, sound := true) -> void:
 		var tw := b.create_tween()
 		tw.tween_property(b, "scale", Vector2.ONE, 0.42).set_trans(Tween.TRANS_SPRING).set_ease(Tween.EASE_OUT))
 	b.pressed.connect(func():
-		if Time.get_ticks_msec() < EmpireStyle.tap_block_until:
+		if _tap_blocked(b):
 			return
 		if sound:
 			Sfx.play("click", -14.0)
@@ -520,7 +532,7 @@ static func confirm_button(label: String, confirm: String, cb: Callable, sz := "
 	var orig_box := b.get_theme_stylebox("normal")
 	var orig_fg := b.get_theme_color("font_color")
 	b.pressed.connect(func():
-		if Time.get_ticks_msec() < EmpireStyle.tap_block_until:
+		if _tap_blocked(b):
 			return
 		if armed[0]:
 			armed[0] = false
@@ -570,6 +582,7 @@ static func pill(label: String, on: bool, cb: Callable, col = null) -> Button:
 ## A row of filter pills that scrolls sideways when it doesn't fit.
 static func pills(items: Array, current: String, cb: Callable) -> ScrollContainer:
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	sc.custom_minimum_size.y = 48

@@ -1946,20 +1946,18 @@ func lamp_heads() -> PackedVector3Array:
 	for xf: Transform3D in _road_lamp_xforms():
 		out.append(w(xf * CityWorld.LAMP_HEAD))
 	for B: Dictionary in plan_data.get("bridges", []):
-		var bpts: PackedVector3Array = B["pts"]
-		var btot := _length(bpts)
-		var bs := 18.0
-		var bside := 1.0
-		while bs < btot - 12.0:
-			var pa := _point_at(bpts, bs)
-			var pb := _point_at(bpts, minf(bs + 1.0, btot))
-			var dv := pb - pa
-			dv.y = 0.0
-			if dv.length_squared() > 0.0001:
-				var nv := Vector3(-dv.z, 0.0, dv.x).normalized()
-				out.append(pa + nv * (BRIDGE_W * 0.5 - 0.5) * bside + Vector3.UP * 6.8)
-				bside = -bside
-			bs += 36.0
+		var u: Vector3 = B["u"]
+		var S: Vector3 = B["S"]
+		var L: float = B["L"]
+		var frame := Transform3D(
+			Basis(u, Vector3.UP, u.cross(Vector3.UP)),
+			Vector3(S.x, 0.0, S.z))
+		var lx := 18.0
+		while lx < L:
+			var ly := deck_y(B, lx)
+			for sg: float in [-1.0, 1.0]:
+				out.append(frame * Vector3(lx, ly + 7.4, sg * 10.6))
+			lx += 36.0
 	_lamp_heads = out
 	return _lamp_heads
 
@@ -2884,6 +2882,7 @@ func _build_one_bridge(B: Dictionary, root: Node3D) -> void:
 	mi.material_override = _ground_mat()
 	mi.visibility_range_end = 2600.0
 	fr.add_child(mi)
+	mi.set_instance_shader_parameter("bridge_lit_length", L)
 
 
 
@@ -3637,6 +3636,8 @@ func _build_trees() -> void:
 	for sector in batches:
 		for species in batches[sector]:
 			TreeKit.instance_batch(_target, species, batches[sector][species], 620.0)
+			if TreeImpostors.ready():
+				TreeImpostors.place(_target, {species: batches[sector][species]}, 600.0, 2600.0)
 
 
 ## Container stacks and quay cranes in the logistics district.

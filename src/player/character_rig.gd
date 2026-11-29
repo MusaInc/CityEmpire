@@ -2287,13 +2287,13 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var hip_yaw := ((0.088 if body_type == "b" else 0.072) if player.everyday else 0.088) + 0.044 * run - 0.024 * spr
 	hip_yaw *= amp
 	var list := (sw_l - sw_r) * (((0.046 if body_type == "b" else 0.035) if player.everyday else 0.052) * walk + 0.016 * run) * amp
-	_hip_shift = (sw_l - sw_r) * ((0.019 if body_type == "b" else 0.014) if player.everyday else 0.020) * walk * amp
+	_hip_shift = (sw_l - sw_r) * ((0.025 if body_type == "b" else 0.021) if player.everyday else 0.020) * walk * amp
 	q["hips"] = _ry(-lf * hip_yaw) * _rz(list + turn_bank * 0.45)
 	# --- torso ---------------------------------------------------------------
 	# Forward bend (+ = forward; torso bones tilt back on +X): runners lean
 	# purposefully forward; pulling away transfers weight forward, braking sits back.
 	var heel_poise := heel_pitch * 0.08 if player.everyday else 0.0
-	var lean := (0.020 * walk + (0.145 if player.everyday else 0.185) * run + 0.115 * spr) * amp + push * 0.50 + slope_lean + _land_squash * 0.45 - brake * 0.42 - heel_poise
+	var lean := (0.020 * walk + (0.105 if player.everyday else 0.185) * run + (0.085 if player.everyday else 0.115) * spr) * amp + push * 0.50 + slope_lean + _land_squash * 0.45 - brake * 0.42 - heel_poise
 	var sh_yaw := ((lerpf(0.068, 0.106, run) if body_type == "b" else lerpf(0.082, 0.122, run)) if player.everyday else 0.078 + 0.045 * run) * amp
 	q["spine"] = _rx(-lean * 0.54) * _ry(lf * hip_yaw * 0.62) * _rz(-list * 0.85 + turn_bank * 0.55)
 	q["chest"] = _rx(-lean * 0.46 + 0.020 * walk) * _ry(lf * (hip_yaw * 0.38 + sh_yaw)) \
@@ -2305,24 +2305,24 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	# --- arms ------------------------------------------------------------------
 	# Opposite arm to leg, with natural pendular forearm phase lag (~0.12 cycle)
 	# walking, and athletic 85–95° pumping elbows beside the ribs when running.
-	var a_amp := (lerpf(0.30 if player.everyday else 0.25, 0.58 if player.everyday else 0.50, run) + 0.24 * spr) * amp
+	var a_amp := (lerpf((0.23 if body_type == "b" else 0.27) if player.everyday else 0.25, 0.54 if player.everyday else 0.50, run) + 0.24 * spr) * amp
 	var a_base := lerpf(-0.022 if player.everyday else 0.02, -0.14 if player.everyday else -0.1, run) * amp
-	var lf_lag := sin(TAU * (ps - 0.12)) * clampf(amp, 0.0, 1.0)
+	var lf_lag := cos(TAU * (g.phase - 0.10)) if player.everyday else sin(TAU * (ps - 0.12)) * clampf(amp, 0.0, 1.0)
 	for sd in ["l", "r"]:
 		var sdg := 1.0 if sd == "r" else -1.0
 		var fwd := lf * sdg  # this arm forward when the opposite leg is
 		var fwd_lag := lerpf(fwd, lf_lag * sdg, 0.45 * walk)
-		var arm := a_base + fwd * a_amp
+		var arm := a_base + (lerpf(fwd, fwd_lag, 0.18 * walk) if player.everyday else fwd) * a_amp
 		var fwd_n := maxf(fwd_lag, 0.0)
 		var back_n := maxf(-fwd_lag, 0.0)
 		var base_abd := (0.036 if body_type == "b" else 0.052) if player.everyday else 0.12
 		var abd := (base_abd + (0.034 if player.everyday else 0.062) * run - 0.038 * run * fwd_n) * sdg
 		q["upper_arm_" + sd] = _rx(arm) * _rz(abd) * _ry((-0.20 + fwd * 0.06 * walk) * sdg)
-		var elbow_w := (0.21 if player.everyday else 0.18) + 0.26 * fwd_n * amp - 0.07 * back_n * amp
+		var elbow_w := ((0.16 if body_type == "b" else 0.19) if player.everyday else 0.18) + 0.26 * fwd_n * amp - 0.07 * back_n * amp
 		var elbow_r := (1.42 if player.everyday else 1.15) + 0.14 * spr + 0.20 * fwd_n - 0.18 * back_n
 		q["forearm_" + sd] = _rx(lerpf(elbow_w, elbow_r, run * amp) + 0.08 * amp * walk)
 		if player.everyday:
-			q["hand_" + sd] = _rx(-0.06 - 0.05 * run + fwd_lag * 0.06 * amp) * _rz(-sdg * 0.05)
+			q["hand_" + sd] = _rx(-0.035 - 0.04 * run + fwd_lag * 0.035 * amp) * _rz(-sdg * 0.05)
 		if brake > 0.05:
 			# Braking: arms come forward and out to balance the backward lean.
 			# (Elbows bent – balancing, not reaching.)
@@ -2339,7 +2339,7 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	for b in ["thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r"]:
 		q[b] = _rot[b]
 	if amp < 0.35:
-		_idle_pose(q, 1.0 - amp / 0.35, dt)
+		_idle_pose(q, 1.0 - smoothstep(0.0, 0.35, amp), dt)
 	else:
 		_idle_reset()
 	if player.everyday and not g.moving and fl.planted != fr.planted:
@@ -2368,6 +2368,8 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var mvd := Vector3(player.controls.move.x, 0.0, player.controls.move.z)
 	if mvd.length() > 0.2:
 		var lead := clampf(_facing.signed_angle_to(mvd.normalized(), Vector3.UP), -1.0, 1.0)
+		if player.everyday:
+			lead *= smoothstep(0.2, 0.65, mvd.length())
 		q["head"] = _ry(lead * 0.5) * (q["head"] as Quaternion)
 		q["neck"] = _ry(lead * 0.15) * (q["neck"] as Quaternion)
 		q["chest"] = _ry(lead * 0.12) * (q["chest"] as Quaternion)

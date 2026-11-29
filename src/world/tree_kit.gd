@@ -9,8 +9,8 @@ const SPECIES_TINT := {
 const CANOPY := preload("res://src/world/shaders/tree_canopy.gdshader")
 const BARK := preload("res://src/world/shaders/tree_bark.gdshader")
 ## Width of the dithered cross-fade between levels (lod_fade.gdshaderinc).
-const FADE := 28.0
-const LOD_CELL := 96.0
+const FADE := 64.0
+const LOD_CELL := 64.0
 static var _meshes := {}
 
 
@@ -95,41 +95,90 @@ static func shape(p: Vector3, base_scale: float) -> Basis:
 	return Basis(Vector3.UP, _h(p, 29) * TAU).scaled_local(Vector3(spread, height, spread) * base_scale)
 
 
-static func instance_batch(parent: Node3D, species: String, placements: Array, ends_at: float, detail := true, detail_range := 108.0) -> void:
-	var far_mesh := mesh(species)
-	if not detail:
-		_add_lods(parent, placements, far_mesh, null, ends_at, detail_range)
-		return
-	# Visibility ranges use the centre of the whole MultiMesh. Group local
-	# crowns so the end of a long street doesn't decide LOD for the near end.
-	var near := near_mesh(species)
+## Spatial batches keep visibility decisions local.
+static func spatial_batches(
+		placements: Array, cell_size: float = LOD_CELL) -> Array:
 	var cells := {}
 	for xf: Transform3D in placements:
 		var p := xf.origin
-		var cell := Vector2i(floori(p.x / LOD_CELL), floori(p.z / LOD_CELL))
+		var cell := Vector2i(
+			floori(p.x / cell_size),
+			floori(p.z / cell_size)
+		)
 		if not cells.has(cell):
 			cells[cell] = []
 		cells[cell].append(xf)
-	for batch: Array in cells.values():
-		_add_lods(parent, batch, far_mesh, near, ends_at, detail_range)
+	return cells.values()
 
 
-static func _add_lods(parent: Node3D, placements: Array, far_mesh: Mesh, near_mesh_resource: Mesh, ends_at: float, detail_range: float) -> void:
-	# Levels overlap over a FADE band and cross-dissolve there (dithered,
-	# lod_fade.gdshaderinc) instead of swapping: no tree changes or appears
-	# in front of you (2026-11-26). The far level fades out over the last
-	# FADE metres before `ends_at`, where the impostors fade in.
+static func instance_batch(
+		parent: Node3D, species: String,
+		placements: Array, ends_at: float,
+		detail := true, detail_range := 160.0) -> void:
+
+	if placements.is_empty():
+		return
+
+	var far_mesh := mesh(species)
+	if far_mesh == null:
+		return
+
+	var high: Mesh = near_mesh(species) if detail else null
+
+	for batch: Array in spatial_batches(placements):
+		_add_lods(
+			parent, batch, far_mesh, high,
+			ends_at, detail_range
+		)
+
+
+static func _add_lods(
+		parent: Node3D, placements: Array,
+		far_mesh: Mesh, near_mesh_resource: Mesh,
+		ends_at: float, detail_range: float) -> void:
+
 	var far := _instance_lod(parent, placements, far_mesh)
-	var pad := far.multimesh.get_aabb().size.length() * 0.5 + 4.0
+
+	var pad := far.multimesh.get_aabb().size.length() * 0.5 + 8.0
+	var fade_start := maxf(0.0, ends_at - FADE)
+
 	far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	far.visibility_range_end = ends_at + pad
-	far.set_instance_shader_parameter("lod_fade_out", Vector2(ends_at - FADE, ends_at))
-	if near_mesh_resource != null:
-		far.visibility_range_begin = maxf(0.0, detail_range - FADE * 0.5 - pad)
-		far.set_instance_shader_parameter("lod_fade_in", Vector2(detail_range - FADE * 0.5, detail_range + FADE * 0.5))
-		var near := _instance_lod(parent, placements, near_mesh_resource)
-		near.visibility_range_end = detail_range + FADE * 0.5 + pad
-		near.set_instance_shader_parameter("lod_fade_out", Vector2(detail_range - FADE * 0.5, detail_range + FADE * 0.5))
+
+	far.set_instance_shader_parameter(
+		"lod_fade_out", Vector2(fade_start, ends_at)
+	)
+
+	if near_mesh_resource == null:
+		return
+
+	var transition := minf(detail_range, fade_start - FADE * 0.5)
+
+	if transition <= FADE * 0.5:
+		return
+
+	var blend := Vector2(
+		transition - FADE * 0.5,
+		transition + FADE * 0.5
+	)
+
+	var high := _instance_lod(
+		parent, placements, near_mesh_resource
+	)
+
+	var high_pad := high.multimesh.get_aabb().size.length() * 0.5 + 8.0
+
+	far.visibility_range_begin = maxf(0.0, blend.x - pad)
+
+	far.set_instance_shader_parameter(
+		"lod_fade_in", blend
+	)
+
+	high.visibility_range_end = blend.y + high_pad
+
+	high.set_instance_shader_parameter(
+		"lod_fade_out", blend
+	)
 
 
 static func _instance_lod(parent: Node3D, placements: Array, lod: Mesh) -> MultiMeshInstance3D:

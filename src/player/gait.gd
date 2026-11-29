@@ -43,6 +43,7 @@ class Foot:
 	var heading := Vector3.FORWARD
 	var from := Vector3.ZERO  # swing: where the ankle lifted
 	var from_heading := Vector3.FORWARD
+	var target_valid := false
 	var target := Vector3.ZERO
 	var target_n := Vector3.UP
 	var w := 0.0              # swing progress 0..1
@@ -109,7 +110,8 @@ func shift(d: Vector3) -> void:
 	for f: Foot in feet.values():
 		f.pos += d
 		f.from += d
-		f.target += d
+		if f.target_valid:
+			f.target += d
 		f.cur += d
 		f.out += d
 
@@ -122,6 +124,14 @@ func reset() -> void:
 	_accel_h = Vector3.ZERO
 	_peak_speed = 0.0
 	_stop_grace = 0.0
+	_prev_speed = 0.0
+	_jolt = 0.0
+	_stand_t = 0.0
+	for f: Foot in feet.values():
+		f.target_valid = false
+		f.rush = INF
+		f.due = false
+		f.ease = Vector3.ZERO
 
 
 ## Starts the gait from where the feet are now (landing, end of a get-up,
@@ -153,6 +163,13 @@ func begin(ankles: Dictionary, facing: Vector3, ground: Callable, vel: Vector3) 
 		f.heel = 0.0
 		f.pitch = 0.0
 		f.settle = false
+		f.quick = false
+		f.target_valid = false
+		f.target_n = Vector3.UP
+		f.td_heel = 0.0
+		f.lift_toe = 0.0
+		f.rush = INF
+		f.world_k = 1.0
 		var u := _u(f)
 		f.ease = Vector3.ZERO
 		var gh: Dictionary = ground.call(a)
@@ -201,6 +218,12 @@ func _plant_at(f: Foot, a: Vector3, ground: Callable) -> void:
 	var hn: Vector3 = hit.normal if not hit.is_empty() else Vector3.UP
 	f.normal = hn.normalized() if hn.length_squared() > 1e-6 else Vector3.UP
 	f.cur = f.pos
+	f.target_valid = false
+	f.toe = 0.0
+	f.heel = 0.0
+	f.td_heel = 0.0
+	f.pitch = 0.0
+	f.world_k = 1.0
 	f.w = 0.0
 	f.due = false
 	f.rush = INF
@@ -316,12 +339,15 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				if over > 0.0:
 					toe_target = minf(toe_target + over / (BALL * 0.85), toe_max + 0.2)
 			f.toe = move_toward(f.toe, clampf(toe_target, 0.0, toe_max + 0.2), dt * (8.5 if everyday else 11.0))
+			if everyday:
+				_pivot(f, facing, dt)
 			var a := _roll(f.pos, f.heading, f.normal, f.toe)
 			# Track the ankle around the planted shoe heel during loading (continuous with swing approach).
 			if everyday and f.heel > 0.0:
 				a += _heel_off(f.heading, f.normal, f.heel)
 			f.cur = a
-			_pivot(f, facing, dt)
+			if not everyday:
+				_pivot(f, facing, dt)
 			# Lift: the clock says so, or the body has run away from the foot
 			# (a sharp cut, a stop dead): then it's a step, never a skate or a
 			# leg hyper-extended behind the hip.
@@ -341,6 +367,8 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				f.heel = 0.0
 				f.td_heel = 0.0
 				f.target = Vector3.ZERO
+				f.target_valid = false
+				f.target_n = Vector3.UP
 				f.due = false
 				f.rush = INF
 				f.last_u = u
@@ -371,12 +399,22 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				if a_along < 0.0 and speed + a_along * pred_t < 0.0:
 					# Braking predicts a stop rather than reversing backwards.
 					acc_eff -= v_dir * (a_along + speed / maxf(pred_t, 0.001))
+			if everyday and speed > 0.25:
+				var travel_axis := vh / speed
+				var longitudinal := travel_axis * acc_eff.dot(travel_axis)
+				var lateral := acc_eff - longitudinal
+				var lateral_cap := minf(12.0, speed * 4.0)
+				acc_eff = longitudinal + lateral.limit_length(lateral_cap)
 			var disp := vh * pred_t + 0.5 * acc_eff * pred_t * pred_t
 			var v_end := vh + acc_eff * pred_t
 			var end_speed := v_end.length()
 			var end_dir := v_end / end_speed if end_speed > 0.25 else dir
 			var brake_ahead := clampf(_peak_speed * 0.04, 0.04, 0.15) if braking_plant else 0.0
 			var step_ahead := maxf(ahead * clampf(end_speed / maxf(speed, 0.6), 0.15, 1.15) * clampf(speed / 1.0, 0.0, 1.0), brake_ahead)
+			if everyday and speed > 0.5 and end_dir.dot(facing) > 0.2:
+				var future_right := end_dir.cross(Vector3.UP).normalized()
+				var landing_right := right.lerp(future_right, 0.65).normalized()
+				side = landing_right * f.sgn * width
 			var land := centre + disp + end_dir * step_ahead + side
 			land.y = f.from.y
 			# Straddling a kerb / step edge: move on until the whole sole is on
@@ -388,24 +426,31 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				if hit.is_empty() or mid.is_empty() or (hit.position as Vector3).y - (mid.position as Vector3).y < 0.03:
 					break
 				land += end_dir * 0.07
+			var land_n := Vector3.UP
 			if not hit.is_empty():
 				land.y = (hit.position as Vector3).y + ankle_h
 				var tn: Vector3 = hit.normal
-				f.target_n = tn.normalized() if tn.length_squared() > 1e-6 else Vector3.UP
+				land_n = tn.normalized() if tn.length_squared() > 1e-6 else Vector3.UP
 			var sharp := _accel_h.length() > 2.5 or braking_plant
-			if f.w < 0.85 or f.target == Vector3.ZERO:
+			if f.w < 0.85 or not f.target_valid:
+				f.target_valid = true
+				f.target_n = land_n
 				f.target = land  # (frozen for the last part: the foot comes down where it's going)
 			elif sharp and f.w < 0.92:
 				# Lightly adjust late in swing during sharp turns/braking to prevent skate.
 				var adj := (1.0 - smoothstep(0.85, 0.92, f.w)) * (1.0 - exp(-12.0 * dt))
 				f.target = f.target.lerp(land, adj)
+				f.target_n = f.target_n.lerp(land_n, adj).normalized()
 			# Horizontal: an ease from lift to landing with zero world speed at
 			# both ends. Relative to the moving hip that is the runner's path:
 			# the foot falls back behind as it lifts, passes under the hip
 			# mid-swing and reaches ahead late; running it reaches a little
 			# past the landing spot and paws back onto it.
 			var e := f.w * f.w * (3.0 - 2.0 * f.w)
-			e = lerpf(e, f.w, 0.85 * sprint + (0.14 * run if everyday else 0.0))
+			var linear_blend := 0.85 * sprint + (0.14 * run if everyday else 0.0)
+			if everyday:
+				linear_blend *= smoothstep(0.0, 0.20, f.w) * (1.0 - smoothstep(0.78, 1.0, f.w))
+			e = lerpf(e, f.w, linear_blend)
 			var paw := (0.015 if everyday else 0.08) * run * smoothstep(0.55, 0.82, f.w) * (1.0 - smoothstep(0.82, 1.0, f.w))
 			var p := f.from.lerp(f.target, e) + dir * paw
 			# Foot pitch: toes stay pointed after push-off, then rise smoothly to match touchdown heel angle.
@@ -462,7 +507,7 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				f.pos = flat_pos
 				touchdowns += 1
 				last_touchdown = f.cur
-				if f.target != Vector3.ZERO and Vector2(flat_pos.x - f.target.x, flat_pos.z - f.target.z).length() < 0.07:
+				if f.target_valid and Vector2(flat_pos.x - f.target.x, flat_pos.z - f.target.z).length() < 0.07:
 					f.pos.y = f.target.y
 				else:
 					var h := _sole_hit(ground, flat_pos + Vector3.UP * 0.3, f.heading, everyday)
@@ -476,6 +521,7 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				f.due = false
 				f.rush = INF
 				f.world_k = 1.0
+				f.target_valid = false
 				f.stance_u = 0.0
 
 
@@ -493,7 +539,12 @@ func _start(centre: Vector3, _ground: Callable) -> void:
 	for f: Foot in [l, r]:
 		f.settle = false
 		if not f.planted:
-			_land_now(f)
+			if everyday:
+				var previous := f.cur
+				_plant_at(f, previous, _ground)
+				f.ease = (previous - f.cur).limit_length(0.25)
+			else:
+				_land_now(f)
 	_settle_side = ""
 
 
@@ -560,6 +611,8 @@ func _stand(dt: float, facing: Vector3, right: Vector3, centre: Vector3, ground:
 			f.toe = move_toward(f.toe, 0.0, dt * 4.0)
 			f.heel = move_toward(f.heel, 0.0, dt * 4.0)
 			f.cur = _roll(f.pos, f.heading, f.normal, f.toe)
+			if everyday and f.heel > 0.0:
+				f.cur += _heel_off(f.heading, f.normal, f.heel)
 			f.stance_u = 0.5
 			continue
 		var step_dur := (0.10 if _jolt > 0.0 else 0.16) if f.quick else SETTLE_TIME
@@ -611,7 +664,15 @@ func _pivot(f: Foot, facing: Vector3, dt: float) -> void:
 		var hard := 0.85
 		if absf(ang - step) > hard:
 			step = ang - signf(ang) * hard
-		f.heading = f.heading.rotated(n, step)
+		var previous_heading := f.heading
+		f.heading = f.heading.rotated(n, step).normalized()
+		if everyday:
+			var contact_offset := 0.0
+			if f.toe > f.heel and f.toe > 0.01:
+				contact_offset = BALL
+			elif f.heel > 0.01:
+				contact_offset = -HEEL
+			f.pos += (previous_heading - f.heading) * contact_offset
 
 
 func _heel_off(heading: Vector3, normal: Vector3, heel_ang: float) -> Vector3:
