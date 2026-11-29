@@ -230,7 +230,64 @@ func car_xf(c: Dictionary) -> Transform3D:
 	return Transform3D(Basis.looking_at(hd.normalized(), Vector3.UP), (sp[0] as Vector3) - Vector3.UP * 0.38)
 
 
+const HEADLIGHT_POOL_SIZE := 4
+var _headlight_pool: Array[SpotLight3D] = []
+
+
+func _update_headlights() -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or CarVisual.lamps < 0.08:
+		for light in _headlight_pool:
+			light.visible = false
+		return
+
+	while _headlight_pool.size() < HEADLIGHT_POOL_SIZE:
+		var light := SpotLight3D.new()
+		light.name = "IslandHeadlight"
+		light.spot_range = 35.0
+		light.spot_angle = 36.0
+		light.spot_attenuation = 1.0
+		light.spot_angle_attenuation = 1.1
+		light.light_color = Color(0.96, 0.95, 0.88)
+		light.shadow_enabled = false
+		light.visible = false
+		add_child(light)
+		_headlight_pool.append(light)
+
+	var candidates: Array = []
+	for c in cars:
+		if float(c["wait"]) > 0.0:
+			continue
+		var sp := _sample(lanes[c["lane"]], float(c["s"]))
+		var pos: Vector3 = sp[0]
+		var dist := pos.distance_to(cam.global_position)
+		if dist < 90.0:
+			candidates.append([dist, sp])
+
+	candidates.sort_custom(func(a, b): return a[0] < b[0])
+
+	for i in _headlight_pool.size():
+		var light := _headlight_pool[i]
+		if i >= candidates.size():
+			light.visible = false
+			continue
+
+		var sp: Array = candidates[i][1]
+		var direction: Vector3 = sp[1]
+		var pos: Vector3 = sp[0] - Vector3.UP * 0.38
+		var b := Basis.looking_at(direction.normalized(), Vector3.UP)
+		var source := pos + b * Vector3(0.0, 0.65, -2.3)
+		var aim := b * Basis(Vector3.RIGHT, deg_to_rad(-8.0))
+
+		light.global_transform = Transform3D(aim, source)
+		light.light_energy = 6.5 * CarVisual.lamps * (
+			1.0 - smoothstep(65.0, 90.0, float(candidates[i][0]))
+		)
+		light.visible = true
+
+
 func _draw() -> void:
+	_update_headlights()
 	var groups: Array = []
 	for m in _mm:
 		groups.append([])

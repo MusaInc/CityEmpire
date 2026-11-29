@@ -53,8 +53,8 @@ const WEATHER_PARAMS := {
 		"sun": 1.0, "haze": 0.36, "warm": 0.0, "punch": 0.15, "mist": 0.22},
 	"storm": {"cloud": 1.0, "rain": 1.0, "fog": 0.28, "storm": 1.0, "dark": 1.0,
 		"sun": 1.0, "haze": 0.46, "warm": 0.0, "punch": 0.2, "mist": 0.28},
-	"fog": {"cloud": 0.6, "rain": 0.0, "fog": 0.92, "storm": 0.0, "dark": 0.22,
-		"sun": 1.0, "haze": 0.45, "warm": 0.0, "punch": 0.0, "mist": 1.0},
+	"fog": {"cloud": 0.6, "rain": 0.0, "fog": 0.42, "storm": 0.0, "dark": 0.22,
+		"sun": 1.0, "haze": 0.32, "warm": 0.0, "punch": 0.0, "mist": 0.25},
 }
 ## Low fog: its top (world m; the streets are ~2–60 m, the sea −1.6) and
 ## how fast it thickens below that.

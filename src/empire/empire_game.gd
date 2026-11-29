@@ -4104,7 +4104,7 @@ func _tick_elevators(dt: float) -> void:
 	var pp := player.global_position if player else Vector3.ZERO
 	for hid: String in elevators:
 		var el: ApartmentElevator = elevators[hid]
-		if not el.is_riding() and el != _riding_el:
+		if el.state in ["idle_g", "idle_top"] and not el.is_riding() and el != _riding_el:
 			var d2 := (el.global_position.x - pp.x) * (el.global_position.x - pp.x) + (el.global_position.z - pp.z) * (el.global_position.z - pp.z)
 			if d2 > 60.0 * 60.0:
 				continue
@@ -4129,6 +4129,8 @@ func _tick_elevators(dt: float) -> void:
 	if garage and garage.inside and garage.lift and garage.lift.is_riding():
 		riding = true
 		_riding_el = garage.lift
+	if is_instance_valid(_riding_el) and _riding_el.is_riding():
+		riding = true
 	if riding and _riding_el and is_instance_valid(_riding_el) and _riding_el.ride_rumble > 0.01:
 		camera.vibrate(0.0045 * _riding_el.ride_rumble)
 	if riding and not _elev_riding:
@@ -4144,6 +4146,11 @@ func _tick_elevators(dt: float) -> void:
 		# Recovery guard: never leave controls permanently disabled after an interrupted transition.
 		player.scripted = false
 
+	rig.elevator_support = _riding_el._cabin if riding and is_instance_valid(_riding_el) else null
+	if riding:
+		player.foot_velocity = Vector3.ZERO
+		player.controls.move = Vector3.ZERO
+
 
 var _riding_el: ApartmentElevator
 
@@ -4153,14 +4160,16 @@ var _riding_el: ApartmentElevator
 func reset_all_elevators() -> void:
 	for el: ApartmentElevator in elevators.values():
 		if is_instance_valid(el):
-			el.reset_safe()
+			el.reset_safe(player)
 	for si: ShopInterior in interiors.values():
 		if si.elevator and is_instance_valid(si.elevator):
-			si.elevator.reset_safe()
+			si.elevator.reset_safe(player)
 	if garage and garage.lift and is_instance_valid(garage.lift):
-		garage.lift.reset_safe()
+		garage.lift.reset_safe(player)
 	_elev_riding = false
 	_riding_el = null
+	if rig:
+		rig.elevator_support = null
 	if player and driving == "" and not vehicle_access.active():
 		player.scripted = false
 
@@ -4296,6 +4305,7 @@ func _carry_rider(from: Transform3D, to_el: ApartmentElevator) -> void:
 	_face_lift_doors(to_el, true)
 	player.scripted = true
 	_riding_el = to_el
+	rig.elevator_support = to_el._cabin
 
 
 ## Places you in a lift cabin (`rel` in its frame): the garage's way in

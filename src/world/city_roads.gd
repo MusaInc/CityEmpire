@@ -751,6 +751,32 @@ func on_road(p: Vector2) -> bool:
 	return absf(f.x) < absf(f.y)
 
 
+## Exact carriageway clearance for street furniture placement.
+func furniture_road_clear(p: Vector2, margin: float) -> bool:
+	var cell := Vector2i(floori(p.x / SEG_CELL), floori(p.y / SEG_CELL))
+	for idx in _seg_grid.get(cell, PackedInt32Array()):
+		var seg: Array = _segs[idx]
+		var a: Vector2 = seg[0]
+		var b: Vector2 = seg[1]
+		var length := a.distance_to(b)
+		if length < 0.001:
+			continue
+		var axis := (b - a) / length
+		var along := (p - a).dot(axis)
+		var side := absf((p - a).cross(axis))
+		var hw := float(seg[2])
+		var caps := int(seg[6]) if seg.size() > 6 else 0
+		var clearance: float
+		if (along < 0.0 and (caps & 2) != 0) or (along > length and (caps & 1) != 0):
+			var beyond := maxf(-along, along - length)
+			clearance = Vector2(beyond, maxf(side - hw, 0.0)).length()
+		else:
+			clearance = p.distance_to(a + axis * clampf(along, 0.0, length)) - hw
+		if clearance < margin:
+			return false
+	return true
+
+
 func field_texture() -> ImageTexture:
 	var img := Image.create_from_data(field_w, field_h, false, Image.FORMAT_RGBAF, field.to_byte_array())
 	img.convert(Image.FORMAT_RGBAH)

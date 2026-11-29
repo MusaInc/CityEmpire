@@ -1259,7 +1259,7 @@ const AO_SHADER := preload("res://src/world/shaders/traffic_ao.gdshader")
 ## was one flat quad in the car's plane: over a crest or into a dip it
 ## floated or vanished – the user asked for those gone on 2026-11-18. Parked
 ## cars' beams collapse: traffic_beam.gdshader.)
-const BEAM_REACH := 24.0
+const BEAM_REACH := 35.0
 const BEAM_ROWS := 9
 const BEAM_COLS := 6
 
@@ -1659,6 +1659,8 @@ func _place_furniture() -> Dictionary:
 				continue
 			last_cs = ss
 			var inset := sp - sn * 2.2
+			if SkyportIsland.under_bridge(inset.x, inset.y):
+				continue
 			if layout.is_water(Vector3(inset.x, 0.0, inset.y)):
 				continue
 			var key := Vector2i(floori(inset.x / CHUNK), floori(inset.y / CHUNK))
@@ -1669,6 +1671,33 @@ func _place_furniture() -> Dictionary:
 			var pick := int(ss / 18.0) % 3
 			var fkind := "bench" if pick == 0 else ("planter" if pick == 1 else "bollard")
 			out[key].append([fkind, Transform3D(sea_basis, Vector3(inset.x, gy, inset.y))])
+	var footprint := {}
+	var removed := 0
+	for key in out:
+		var safe: Array = []
+		for item in out[key]:
+			var kind := String(item[0])
+			var xf: Transform3D = item[1]
+			if kind not in ["bench", "planter", "bus_shelter", "bollard", "bin", "hydrant", "sign_post", "utility_box", "crates"]:
+				safe.append(item)
+				continue
+			if not footprint.has(kind):
+				var radius := 0.25
+				for box in _prop_boxes(kind):
+					var size: Vector3 = box[0]
+					var centre: Vector3 = box[1]
+					var extent := Vector2(absf(centre.x) + size.x * 0.5, absf(centre.z) + size.z * 0.5)
+					radius = maxf(radius, extent.length())
+				footprint[kind] = radius
+			var scale := maxf(xf.basis.x.length(), xf.basis.z.length())
+			var margin := float(footprint[kind]) * scale + 0.2
+			var pos := Vector2(xf.origin.x, xf.origin.z)
+			if not layout.roads.furniture_road_clear(pos, margin):
+				removed += 1
+				continue
+			safe.append(item)
+		out[key] = safe
+	print("FURNITURE_ROAD_AUDIT removed=", removed, " mainland=", layout.is_mainland)
 	return out
 
 

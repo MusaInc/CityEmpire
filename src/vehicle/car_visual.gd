@@ -751,13 +751,13 @@ func enable_headlights(_shadows := false) -> void:
 	var main := SpotLight3D.new()
 	main.name = "Headlight"
 	main.light_color = Color(0.95, 0.96, 1.0)
-	main.spot_range = 48.0
-	main.spot_angle = 33.0
-	main.spot_angle_attenuation = 1.15
-	main.spot_attenuation = 1.16
-	main.light_specular = 0.56
+	main.spot_range = 65.0
+	main.spot_angle = 38.0
+	main.spot_angle_attenuation = 1.05
+	main.spot_attenuation = 1.0
+	main.light_specular = 0.72
 	main.position = Vector3(0.0, mid.y, mid.z - 0.54)
-	main.rotation = Vector3(deg_to_rad(-9.5), 0.0, 0.0)
+	main.rotation = Vector3(deg_to_rad(-7.0), 0.0, 0.0)
 	main.light_energy = 0.0
 	main.shadow_enabled = false
 	main.visible = false
@@ -857,7 +857,7 @@ func _process(dt: float) -> void:
 	if flares:
 		flares.visible = not switched_off
 	var te := night_lights * 0.81 + _brake_level * 2.55
-	var he := 0.16 + night_lights * 3.25
+	var he := 0.16 + night_lights * 4.0
 	if absf(te - _tail_e) > 0.005:
 		_tail_e = te
 		tail_mat.set_shader_parameter("energy", te)
@@ -881,7 +881,7 @@ func _process(dt: float) -> void:
 	if not head_lights.is_empty():
 		var on := night_lights > 0.05
 		head_lights[0].visible = on and _heads_ok > 0.0
-		head_lights[0].light_energy = 10.5 * night_lights * (1.0 if _heads_ok > 0.99 else 0.55)
+		head_lights[0].light_energy = 15.0 * night_lights * (1.0 if _heads_ok > 0.99 else 0.55)
 		if head_lights.size() > 1:
 			head_lights[1].visible = on
 			head_lights[1].light_energy = 3.0 * night_lights

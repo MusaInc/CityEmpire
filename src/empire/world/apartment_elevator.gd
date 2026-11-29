@@ -228,12 +228,12 @@ func is_inside_lobby(world_pos: Vector3) -> bool:
 
 
 func is_riding() -> bool:
-	return _player_riding and state in ["closing", "moving", "opening", "trip", "arriving"]
+	return _player_riding and state in ["closing", "moving", "opening", "trip", "arriving", "sealed"]
 
 
 ## Request the elevator to arrive at `to_top` (called from lobby or upper landing).
 func call_to(to_top: bool) -> void:
-	if state in ["moving", "trip", "sealed"]:
+	if _player_riding or state in ["moving", "trip", "sealed", "arriving"]:
 		return
 	if state == "closing":
 		if not _player_riding and at_top == to_top:
@@ -250,7 +250,7 @@ func call_to(to_top: bool) -> void:
 
 ## Press the floor button from inside the cabin (with player aboard).
 func ride_to(to_top: bool) -> void:
-	if state in ["moving", "closing", "trip", "sealed"]:
+	if _player_riding or state in ["moving", "closing", "trip", "sealed", "arriving"]:
 		return
 	if at_top == to_top:
 		_player_riding = false
@@ -264,7 +264,9 @@ func ride_to(to_top: bool) -> void:
 
 
 ## Safe recovery if a transition is ever interrupted (save load, stuck watchdog).
-func reset_safe() -> void:
+func reset_safe(player: Node3D = null) -> void:
+	var recover_rider := is_instance_valid(player) and _player_riding and is_inside_cabin(player.global_position)
+	target_top = at_top
 	_player_riding = false
 	ride_rumble = 0.0
 	_trip_pending = false
@@ -280,7 +282,18 @@ func reset_safe() -> void:
 	_top_door_open = 1.0 if at_top else 0.0
 	_sync_doors()
 	_set_button_lit(false, true)
-	_update_indicators(top_floor_label if at_top else "G")
+	_update_indicators(top_floor_label if at_top or garage_stop else "G")
+
+	if recover_rider:
+		var safe_pos := safe_cabin_world()
+		player.global_position = safe_pos
+		if player.get("s") != null:
+			player.s.position = safe_pos
+			player.s.velocity = Vector3.ZERO
+		if player.get("air_time") != null:
+			player.air_time = 0.0
+		if player.get("velocity") != null:
+			player.velocity = Vector3.ZERO
 
 
 ## Instant arrival helper used only by automated `--autoplay` smoke tests.
@@ -303,7 +316,7 @@ func snap_to_top(player: Node3D) -> void:
 ## them, the car shudders), and done() carries the rider on – to the other
 ## end's cabin, which is identical inside, so the cut can't be seen.
 func trip(labels: Array, done: Callable) -> void:
-	if state in ["moving", "closing", "trip", "sealed"]:
+	if _player_riding or state in ["moving", "closing", "trip", "sealed", "arriving"]:
 		return
 	_trip_labels = labels
 	_trip_done = done
@@ -351,6 +364,7 @@ func arrive_sealed(to_top: bool, label: String, then_top := false) -> void:
 	_state_t = 0.0
 	if then_top and not to_top:
 		state = "idle_g"
+		_player_riding = false
 		ride_to(true)
 		return
 	state = "arriving"
@@ -359,6 +373,11 @@ func arrive_sealed(to_top: bool, label: String, then_top := false) -> void:
 
 ## After a trip carried the rider away: this end goes back to rest, shut.
 func settle_closed() -> void:
+	target_top = at_top
+	_g_door_open = 0.0
+	_top_door_open = 0.0
+	_sync_doors()
+	_set_button_lit(false, true)
 	_player_riding = false
 	ride_rumble = 0.0
 	_trip_done = Callable()
@@ -366,7 +385,7 @@ func settle_closed() -> void:
 	_trip_after_ride = false
 	_state_t = 0.0
 	state = "idle_top" if at_top else "idle_g"
-	_update_indicators(top_floor_label if at_top else "G")
+	_update_indicators(top_floor_label if at_top or garage_stop else "G")
 
 
 ## The cabin's frame (riders are carried between ends in it).
@@ -397,6 +416,7 @@ func _start_move() -> void:
 
 func _start_open() -> void:
 	state = "opening"
+	_update_indicators(top_floor_label if at_top or garage_stop else "G")
 	_state_t = 0.0
 	_auto_close_t = 8.0
 	Sfx.play("elev_chime", -7.0)
@@ -500,6 +520,16 @@ func tick(dt: float, player: Node3D, owns: bool) -> void:
 			# Gently walk riding player clear of the door threshold before
 			# the door panels and collision close, so they step naturally inside
 			# instead of sliding or clipping the closing leaves.
+			var landing_y := top_y if at_top else 0.0
+			var door_blocked := (
+				absf(lp.x) < DOOR_W * 0.5 + 0.35
+				and lp.z > -0.65 and lp.z < 0.45
+				and absf(lp.y - landing_y - 0.95) < 1.2
+			)
+			if door_blocked and not _player_riding:
+				target_top = at_top
+				_start_open()
+				return
 			var clear_to_close := true
 			if _player_riding:
 				var pl := to_local(player.global_position)
@@ -514,13 +544,16 @@ func tick(dt: float, player: Node3D, owns: bool) -> void:
 					player.s.velocity = Vector3.ZERO
 				if player.get("air_time") != null:
 					player.air_time = 0.0
-				if pl.z > -0.46 and _state_t < 0.7:
+				if blended.z > -0.65 or absf(blended.x) > CAB_W * 0.28:
 					clear_to_close = false
 			if clear_to_close:
 				_g_door_open = move_toward(_g_door_open, 0.0, dt * DOOR_SPEED)
 				_top_door_open = move_toward(_top_door_open, 0.0, dt * DOOR_SPEED)
 				_sync_doors()
-			if (_g_door_open <= 0.001 and _top_door_open <= 0.001) or _state_t > MAX_CLOSE_T:
+			if not clear_to_close and _state_t > MAX_CLOSE_T:
+				reset_safe(player)
+				return
+			if clear_to_close and ((_g_door_open <= 0.001 and _top_door_open <= 0.001) or _state_t > MAX_CLOSE_T):
 				_g_door_open = 0.0
 				_top_door_open = 0.0
 				_sync_doors()
@@ -569,7 +602,7 @@ func tick(dt: float, player: Node3D, owns: bool) -> void:
 				at_top = target_top
 				cabin_y = top_y if at_top else 0.0
 				_cabin.position.y = cabin_y
-				_update_indicators(top_floor_label if at_top else "G")
+				_update_indicators(top_floor_label if at_top or garage_stop else "G")
 				if _trip_after_ride:
 					_trip_after_ride = false
 					_start_trip()
@@ -622,7 +655,7 @@ func tick(dt: float, player: Node3D, owns: bool) -> void:
 					cb.call()
 		"sealed":
 			if _state_t > MAX_SEALED_T:
-				reset_safe()
+				reset_safe(player)
 
 
 func _update_indicators(text: String) -> void:
@@ -685,7 +718,7 @@ func _sync_doors() -> void:
 	if _g_door_r:
 		_g_door_r.position.x = DOOR_W * 0.25 + gs
 	if _g_door_col:
-		_g_door_col.collision_layer = 0 if _g_door_open > 0.40 else CityWorld.HUMAN_LAYER
+		_g_door_col.collision_layer = 0 if gs * 2.0 >= 0.90 else CityWorld.HUMAN_LAYER
 	var te := _top_door_open * _top_door_open * (3.0 - 2.0 * _top_door_open)
 	var ts := te * (DOOR_W * 0.495)
 	if _top_door_l:
@@ -693,7 +726,7 @@ func _sync_doors() -> void:
 	if _top_door_r:
 		_top_door_r.position.x = DOOR_W * 0.25 + ts
 	if _top_door_col:
-		_top_door_col.collision_layer = 0 if _top_door_open > 0.40 else CityWorld.HUMAN_LAYER
+		_top_door_col.collision_layer = 0 if ts * 2.0 >= 0.90 else CityWorld.HUMAN_LAYER
 	# Cabin doors mirror whichever landing door is currently open.
 	var cf_raw := (_top_door_open if at_top else _g_door_open) if state != "moving" else 0.0
 	var cf := cf_raw * cf_raw * (3.0 - 2.0 * cf_raw)
@@ -709,7 +742,7 @@ func _sync_doors() -> void:
 	if _cab_back_r:
 		_cab_back_r.position.x = DOOR_W * 0.25 + cbs
 	if _cab_door_col_f:
-		_cab_door_col_f.disabled = cf_raw > 0.40
+		_cab_door_col_f.disabled = cfs * 2.0 >= 0.90
 	if _cab_door_col_b:
 		_cab_door_col_b.disabled = cb > 0.40
 

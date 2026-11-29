@@ -111,15 +111,17 @@ void fragment() {
 	// smoothly down the carriageway with soft feathering well inside every quad edge.
 	float t = clamp(UV.y, 0.0, 1.0);
 	float x = (UV.x - 0.5) * 2.0;
-	float sep = mix(0.30, 0.15, smoothstep(0.0, 0.45, t));
-	float spread = mix(0.18, 0.44, smoothstep(0.0, 0.65, t));
-	float left_lobe = exp(-pow((x + sep) / spread, 2.0));
-	float right_lobe = exp(-pow((x - sep) / spread, 2.0));
+	float sep = mix(0.60, 0.15, smoothstep(0.0, 0.45, t));
+	float spread = mix(0.22, 0.50, smoothstep(0.0, 0.65, t));
+	float lx = (x + sep) / spread;
+	float left_lobe = exp(-lx * lx);
+	float rx = (x - sep) / spread;
+	float right_lobe = exp(-rx * rx);
 	float lobes = clamp(left_lobe + right_lobe, 0.0, 1.25);
-	float near_fade = smoothstep(0.02, 0.16, t);
-	float far_fade = pow(1.0 - smoothstep(0.05, 1.0, t), 1.65) * (1.0 - smoothstep(0.82, 1.0, t));
+	float near_fade = smoothstep(0.01, 0.12, t);
+	float far_fade = pow(1.0 - smoothstep(0.12, 1.0, t), 1.20) * (1.0 - smoothstep(0.82, 1.0, t));
 	float side_fade = 1.0 - smoothstep(0.55, 0.98, abs(x));
-	float a = near_fade * far_fade * lobes * side_fade * (0.62 + 0.45 * wetness);
-	vec3 col = mix(vec3(1.0, 0.95, 0.84), vec3(0.92, 0.86, 0.74), t);
+	float a = near_fade * far_fade * lobes * side_fade * (0.95 + 0.55 * wetness);
+	vec3 col = mix(vec3(1.0, 0.97, 0.91), vec3(0.94, 0.94, 0.88), t);
 	ALBEDO = col * a * beam * smoothstep(0.25, 0.7, night) * moving;
 }

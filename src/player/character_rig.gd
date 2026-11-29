@@ -272,6 +272,9 @@ var _foot_off := {"l": Vector3.ZERO, "r": Vector3.ZERO}  # eases out target jump
 var _foot_last := {}                     # side -> last solved ankle target
 var _foot_mode := {}                     # side -> planted ankle pos, or null when free
 var _hip_drop := 0.0
+var elevator_support: Node3D
+var _last_elevator_support: Node3D
+var _last_elevator_origin := Vector3.ZERO
 var _gait := Gait.new()      # world-space foot placement (ground locomotion)
 var _gait_live := false      # the gait drove the legs this frame
 var _floor_t := 0.0         # s since the capsule was last on the floor
@@ -1768,7 +1771,39 @@ func _set_grip(side: String, on: bool) -> void:
 		_grips[side][1].visible = on
 
 
+func _sync_elevator_feet() -> void:
+	if not is_instance_valid(elevator_support):
+		_last_elevator_support = null
+		return
+	var origin := elevator_support.global_position
+	if elevator_support != _last_elevator_support:
+		_last_elevator_support = elevator_support
+		_last_elevator_origin = origin
+		_gait.reset()
+		_plant.clear()
+		_foot_last.clear()
+		_foot_mode.clear()
+		_settle.clear()
+		_gait_amp = 0.0
+		return
+	var delta := origin - _last_elevator_origin
+	_last_elevator_origin = origin
+	if delta == Vector3.ZERO:
+		return
+	_gait.shift(delta)
+	for sd in _plant:
+		_plant[sd][0] = (_plant[sd][0] as Vector3) + delta
+	for sd in _foot_last:
+		_foot_last[sd] = (_foot_last[sd] as Vector3) + delta
+	for sd in _foot_mode:
+		if _foot_mode[sd] is Vector3:
+			_foot_mode[sd] += delta
+	for sd in _settle:
+		_settle[sd][1] = (_settle[sd][1] as Vector3) + delta
+
+
 func _update_animated(dt: float) -> void:
+	_sync_elevator_feet()
 	var s := player.s
 	var v := s.velocity
 	if player.everyday:
@@ -1778,6 +1813,9 @@ func _update_animated(dt: float) -> void:
 			v.z = _ground_travel.z
 		else:
 			_ground_travel = Vector3(v.x, 0.0, v.z)
+	if is_instance_valid(elevator_support):
+		v = Vector3.ZERO
+		_ground_travel = Vector3.ZERO
 	var acc := (v - _prev_vel) / maxf(dt, 0.001)
 	_prev_vel = v
 	_accel = _accel.lerp(acc.limit_length(80.0), 1.0 - exp(-10.0 * dt))
@@ -2232,7 +2270,10 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var hs := Vector2(travel.x, travel.z).length()
 	var g := _gait
 	var space := get_world_3d().direct_space_state
-	var ground := func(at: Vector3) -> Dictionary: return _ground_hit(space, at, 2.2)
+	var ground := func(at: Vector3) -> Dictionary:
+		if is_instance_valid(elevator_support):
+			return {"position": Vector3(at.x, elevator_support.global_position.y + 0.02, at.z), "normal": Vector3.UP}
+		return _ground_hit(space, at, 2.2)
 	var hips_w := {"l": (bones["thigh_l"] as Node3D).global_position, "r": (bones["thigh_r"] as Node3D).global_position}
 	if not g.active:
 		var ank := {}
@@ -2243,7 +2284,7 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var crouch := ((0.017 if player.everyday else 0.012) + (0.050 if player.everyday else 0.038) * run0 + 0.016 * g.sprint) * clampf(hs / 1.2, 0.0, 1.0)
 	var td := g.touchdowns
 	# On a moving train the feet travel with the roof.
-	var carry := player.carry_velocity * dt
+	var carry := Vector3.ZERO if is_instance_valid(elevator_support) else player.carry_velocity * dt
 	if carry != Vector3.ZERO:
 		g.shift(carry)
 		for sd in _plant:
