@@ -88,6 +88,11 @@ func set_style(look: String) -> void:
 	# copy here (the whole frame washes out white), so it stays clean there.
 	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
 		id = 0
+	# On Quality.LOW skip the full-screen screen-copy + mipmap pass when using
+	# the default cinematic look (WorldEnvironment AgX + adjustments carry the grade).
+	var settings := get_node_or_null("/root/Settings")
+	if settings and int(settings.quality) <= 0 and look == "cinematic":
+		id = 0
 	visible = id != 0
 	if id == 0:
 		return

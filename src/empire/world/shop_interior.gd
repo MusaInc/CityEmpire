@@ -2387,6 +2387,10 @@ func _stock_door(st: _Batch, part_d: float, dw0: float, dw1: float, trim: Color)
 
 ## Opens the stockroom door for anyone walking up to it (you, your staff),
 ## swinging it gently shut again behind them.
+var _door_scan_t := 0.0
+var _door_want := 0.0
+
+
 func _process(dt: float) -> void:
 	_update_delivery(dt)
 	if is_instance_valid(_public_visitor) and _public_visitor.arrived():
@@ -2401,23 +2405,27 @@ func _process(dt: float) -> void:
 			set_process(false)
 		return
 	var at := to_world(_door_at)
-	var want := 0.0
-	var reaching := false
-	for n in get_tree().get_nodes_in_group("door_openers"):
-		var p: Vector3 = (n as Node3D).global_position
-		if absf(p.y - at.y) < 2.2 and Vector2(p.x - at.x, p.z - at.z).length() < 1.7:
-			want = 1.0
-		if n is Player and is_instance_valid(_door_handle):
-			var flat := Vector2(p.x - at.x, p.z - at.z)
-			reaching = flat.length_squared() < 0.95 * 0.95 and absf(p.y - at.y) < 1.7
-			if reaching and not _hero_reaching:
-				var rig := n.get_node_or_null("Rig") as CharacterRig
-				if rig:
-					rig.reach_for_handle(_door_handle)
-	_hero_reaching = reaching
-	if is_equal_approx(want, _door_open):
+	_door_scan_t -= dt
+	if _door_scan_t <= 0.0:
+		_door_scan_t = 0.14
+		var want := 0.0
+		var reaching := false
+		for n in get_tree().get_nodes_in_group("door_openers"):
+			var p: Vector3 = (n as Node3D).global_position
+			if absf(p.y - at.y) < 2.2 and Vector2(p.x - at.x, p.z - at.z).length_squared() < 1.7 * 1.7:
+				want = 1.0
+			if n is Player and is_instance_valid(_door_handle):
+				var flat := Vector2(p.x - at.x, p.z - at.z)
+				reaching = flat.length_squared() < 0.95 * 0.95 and absf(p.y - at.y) < 1.7
+				if reaching and not _hero_reaching:
+					var rig := n.get_node_or_null("Rig") as CharacterRig
+					if rig:
+						rig.reach_for_handle(_door_handle)
+		_door_want = want
+		_hero_reaching = reaching
+	if is_equal_approx(_door_want, _door_open):
 		return
-	_door_open = move_toward(_door_open, want, dt * (2.6 if want > _door_open else 1.1))
+	_door_open = move_toward(_door_open, _door_want, dt * (2.6 if _door_want > _door_open else 1.1))
 	var e := _door_open * _door_open * (3.0 - 2.0 * _door_open)
 	_door_hinge.rotation.y = -DOOR_OPEN_ANGLE * e
 

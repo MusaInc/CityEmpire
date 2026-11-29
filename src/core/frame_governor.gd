@@ -8,19 +8,31 @@ extends Node
 ## else the real frame interval. Changes are rare (each one reallocates the
 ## render buffers) and in ~8% steps, so the picture never visibly "breathes".
 
+signal cpu_pressure_changed(tier: int)
+signal memory_pressure(used_mb: float, budget_mb: float)
+
 const CHECK_EVERY := 0.5      # s between samples
 const MIN_GAP := 2.0          # s between scale changes
 const STEP := 0.92
 const FLOOR_FRACTION := 0.62  # never below 62% of the cap…
 const ABS_FLOOR := 0.42       # …or 42% of native
+const CPU_STEP_UP := 4.0      # s CPU-bound before easing background load
+const CPU_RECOVER := 15.0     # s roomy before restoring background load
+const MEM_CHECK_EVERY := 5.0  # s between memory budget checks
+const MEM_COOLDOWN := 15.0    # s between memory-pressure trims
 
 var enabled := true
 var scale := 1.0
+var cpu_tier := 0             # 0 = normal, 1 = moderate, 2 = high
 var _cap := 1.0
 var _acc := 0.0
 var _frames := 0
 var _since_change := 0.0
 var _headroom_time := 0.0
+var _cpu_behind := 0.0
+var _cpu_roomy := 0.0
+var _mem_acc := 0.0
+var _mem_cool := 0.0
 var _vp_rid: RID
 var _last_us := 0
 ## Frame pacing (2026-11-27): when 60 can't be held even at the lowest
@@ -59,6 +71,20 @@ func _reset() -> void:
 	_behind_at_floor = 0.0
 	_locked_roomy = 0.0
 	_menu_capped = false
+	_cpu_behind = 0.0
+	_cpu_roomy = 0.0
+	if cpu_tier != 0:
+		cpu_tier = 0
+		cpu_pressure_changed.emit(0)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_OS_MEMORY_WARNING:
+		var used_mb := OS.get_static_memory_usage() / 1048576.0
+		var settings := get_node_or_null("/root/Settings")
+		var budget_mb := DeviceProfile.memory_budget_mb(String(settings.device_tier) if settings else "")
+		_mem_cool = MEM_COOLDOWN
+		memory_pressure.emit(used_mb, budget_mb)
 
 
 ## The frame-rate cap the player's settings ask for.
@@ -105,6 +131,36 @@ func _process(_dt: float) -> void:
 	var floor_scale := maxf(_cap * FLOOR_FRACTION, ABS_FLOOR)
 	var behind := frame_ms > budget * 1.18
 	var gpu_bound := (not gpu_known) or gpu_ms > budget * 0.8
+	# Periodic memory budget check (triggers cache eviction before OS termination).
+	_mem_cool = maxf(_mem_cool - CHECK_EVERY, 0.0)
+	_mem_acc += CHECK_EVERY
+	if _mem_acc >= MEM_CHECK_EVERY:
+		_mem_acc = 0.0
+		if _mem_cool <= 0.0:
+			var used_mb := OS.get_static_memory_usage() / 1048576.0
+			var settings := get_node_or_null("/root/Settings")
+			var budget_mb := DeviceProfile.memory_budget_mb(String(settings.device_tier) if settings else "")
+			if used_mb > budget_mb * 0.85:
+				_mem_cool = MEM_COOLDOWN
+				memory_pressure.emit(used_mb, budget_mb)
+	# Independent CPU/thermal pressure tracking: when behind budget while GPU
+	# has headroom (or during sustained pacing lock), ease background CPU work.
+	var cpu_bound := behind and gpu_known and not gpu_bound
+	if cpu_bound:
+		_cpu_roomy = 0.0
+		_cpu_behind += CHECK_EVERY
+		if _cpu_behind >= CPU_STEP_UP and cpu_tier < 2:
+			_cpu_behind = 0.0
+			cpu_tier += 1
+			cpu_pressure_changed.emit(cpu_tier)
+	elif not behind:
+		_cpu_behind = 0.0
+		if cpu_tier > 0:
+			_cpu_roomy += CHECK_EVERY
+			if _cpu_roomy >= CPU_RECOVER:
+				_cpu_roomy = 0.0
+				cpu_tier -= 1
+				cpu_pressure_changed.emit(cpu_tier)
 	# Pacing: behind at the floor scale for LOCK_AFTER s → a steady 30.
 	if _target_fps() == 60:
 		if not pacing_locked:

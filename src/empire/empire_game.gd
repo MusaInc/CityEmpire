@@ -343,6 +343,8 @@ func _ready() -> void:
 	var gov := FrameGovernor.new()
 	gov.name = "FrameGovernor"
 	gov.enabled = OS.has_feature("mobile") and not args.has("fixedscale")
+	gov.cpu_pressure_changed.connect(_on_cpu_pressure)
+	gov.memory_pressure.connect(_on_memory_pressure)
 	add_child(gov)
 	# Hitting things like NEVER STOP: street furniture flies, cars are cars.
 	wrecks = Wrecks.new()
@@ -1627,7 +1629,10 @@ func _process(dt: float) -> void:
 		return
 	_drain_interiors()
 	_tick_elevators(dt)
-	_update_spot()
+	_spot_t -= dt
+	if _spot_t <= 0.0:
+		_spot_t = 0.08
+		_update_spot()
 	_update_indoors()
 	if floor and floor.room:
 		# (Shoppers and staff step round you.)
@@ -1650,6 +1655,7 @@ func _process(dt: float) -> void:
 
 
 var _perf_sim := 0
+var _spot_t := 0.0
 var _perf := {}
 var _perf_last_us := 0
 var _perf_frames_ms: Array[float] = []
@@ -1808,8 +1814,16 @@ func _stream_street_rooms(focus: Vector3, radius: float, budget: int) -> void:
 				if dist < radius * radius and absf(focus.y - float(u["pos"][1])) < 25.0:
 					nearby.append([dist, u])
 	nearby.sort_custom(func(a, b): return a[0] < b[0])
-	for i in mini(budget, nearby.size()):
-		_build_interior(nearby[i][1])
+	if state != "play":
+		for i in mini(budget, nearby.size()):
+			_build_interior(nearby[i][1])
+	else:
+		# Queue street-room interiors into the 1/frame drain so driving past
+		# multiple storefronts never stacks 3 synchronous room builds in 1 frame.
+		for i in mini(budget, nearby.size()):
+			var u: Dictionary = nearby[i][1]
+			if not _interior_queue.has(u):
+				_interior_queue.append(u)
 
 
 func _build_interior(u: Dictionary) -> ShopInterior:
@@ -4042,8 +4056,13 @@ func _build_elevators() -> void:
 
 func _tick_elevators(dt: float) -> void:
 	var riding := false
+	var pp := player.global_position if player else Vector3.ZERO
 	for hid: String in elevators:
 		var el: ApartmentElevator = elevators[hid]
+		if not el.is_riding() and el != _riding_el:
+			var d2 := (el.global_position.x - pp.x) * (el.global_position.x - pp.x) + (el.global_position.z - pp.z) * (el.global_position.z - pp.z)
+			if d2 > 60.0 * 60.0:
+				continue
 		var owns := empire.owns_property(hid)
 		if owns:
 			# (a plain loop: this ran a filter lambda per lift per frame)
@@ -4541,6 +4560,20 @@ func load_game() -> bool:
 	_tr("load_game: rebuild %d interiors" % interiors.size())
 	StartupTrace.mark("save restored, player positioned and interiors loaded")
 	return true
+
+
+func _on_cpu_pressure(tier: int) -> void:
+	if world:
+		world.max_builds_per_frame = 2 if tier <= 0 else 1
+		world.build_budget_ms = 4.0 if tier <= 0 else (2.5 if tier == 1 else 1.8)
+		if world.mainland:
+			world.mainland.max_builds_per_frame = world.max_builds_per_frame
+			world.mainland.build_budget_ms = world.build_budget_ms
+
+
+func _on_memory_pressure(_used_mb: float, _budget_mb: float) -> void:
+	_trim_unused_caches()
+	SkyportKit.clear_cache()
 
 
 func _trim_unused_caches() -> void:

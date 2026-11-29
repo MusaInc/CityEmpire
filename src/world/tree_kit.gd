@@ -10,7 +10,7 @@ const CANOPY := preload("res://src/world/shaders/tree_canopy.gdshader")
 const BARK := preload("res://src/world/shaders/tree_bark.gdshader")
 ## Width of the dithered cross-fade between levels (lod_fade.gdshaderinc).
 const FADE := 14.0
-const LOD_CELL := 96.0
+const LOD_CELL := 150.0
 static var _meshes := {}
 
 

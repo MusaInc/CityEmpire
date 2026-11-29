@@ -24,9 +24,9 @@ extends Node3D
 ## (project.godot: 256 px, 8 slots), and only when recaptured – never every
 ## frame. Off on Low (the shaders' fake reflections carry it, refl_probe = 0).
 
-const STREET_STEP := 36.0
-const CITY_STEP := 240.0
-const LIGHT_EVERY := 40.0
+const STREET_STEP := 72.0
+const CITY_STEP := 280.0
+const LIGHT_EVERY := 60.0
 const STREET_SIZE := Vector3(180.0, 90.0, 180.0)
 const CITY_SIZE := Vector3(900.0, 320.0, 900.0)
 const CAPTURE_FRAMES := 9     # six faces + filtering, with a margin
@@ -51,6 +51,8 @@ func _ready() -> void:
 	var settings := get_node_or_null("/root/Settings")
 	if settings:
 		quality = clampi(int(settings.quality), 0, 2)
+		if not settings.changed.is_connected(_on_settings_changed):
+			settings.changed.connect(_on_settings_changed)
 	on = quality >= 1
 	_layers.append(_make_layer("Street", STREET_SIZE, STREET_STEP, true, 24.0, 1.0))
 	if quality >= 2:
@@ -73,6 +75,29 @@ func _ready() -> void:
 		for l in _layers:
 			for p: ReflectionProbe in l["probes"]:
 				p.visible = false
+
+
+func _exit_tree() -> void:
+	var settings := get_node_or_null("/root/Settings")
+	if settings and settings.changed.is_connected(_on_settings_changed):
+		settings.changed.disconnect(_on_settings_changed)
+
+
+func _on_settings_changed() -> void:
+	var settings := get_node_or_null("/root/Settings")
+	if settings == null:
+		return
+	quality = clampi(int(settings.quality), 0, 2)
+	on = quality >= 1
+	RenderingServer.global_shader_parameter_set("refl_probe", 1.0 if on else 0.0)
+	if on and quality >= 2 and _layers.size() < 2:
+		_layers.append(_make_layer("City", CITY_SIZE, CITY_STEP, false, 0.0, 0.92))
+	for i in _layers.size():
+		var active := on and (i == 0 or quality >= 2)
+		for p: ReflectionProbe in _layers[i]["probes"]:
+			p.visible = active
+			if not active:
+				p.intensity = 0.0
 
 
 func _make_layer(nm: String, sz: Vector3, step: float, box: bool, blend: float, intensity: float) -> Dictionary:

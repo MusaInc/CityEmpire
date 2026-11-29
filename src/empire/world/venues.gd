@@ -44,9 +44,10 @@ var game: EmpireGame
 var rooms := {}            # id -> {node, xf, marks, doors, turntable, cars, spots, ceiling}
 var _t := 0.0
 var _commercial_sign: Node3D
-const PRELOAD_RANGE := 520.0
+const PRELOAD_RANGE := 760.0
 var _requested := {}          # id -> threaded load requested
 var _car_queue: Array = []    # [id, room, mark name, model]
+var _pending_loads: Array = [] # [id, xf] queued at most 1 venue per frame
 static var _finishes := {}
 static var _display_shadow: ShaderMaterial
 
@@ -117,9 +118,22 @@ func _process(dt: float) -> void:
 				_requested[id] = ResourceLoader.load_threaded_request(path) == OK
 			if d < LOAD_RANGE and not rooms.has(id):
 				if not _requested.get(id, false) or ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-					_load(id, xf)
+					var already := false
+					for pl: Array in _pending_loads:
+						if pl[0] == id:
+							already = true
+							break
+					if not already:
+						_pending_loads.append([id, xf])
 			elif d > FREE_RANGE and rooms.has(id):
 				_free(id)
+	# Instantiate at most one ready venue per frame so crossing multiple
+	# showrooms never stacks synchronous GLB setups in a single frame.
+	if not _pending_loads.is_empty():
+		var next_load: Array = _pending_loads.pop_front()
+		var nid: String = next_load[0]
+		if not rooms.has(nid):
+			_load(nid, next_load[1])
 	# Display cars arrive one per frame (each is a car, its body and glass).
 	if not _car_queue.is_empty():
 		var job: Array = _car_queue.pop_front()

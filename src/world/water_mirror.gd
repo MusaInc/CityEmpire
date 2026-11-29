@@ -32,36 +32,60 @@ func _ready() -> void:
 	var settings := get_node_or_null("/root/Settings")
 	if settings:
 		quality = clampi(int(settings.quality), 0, 2)
+		if not settings.changed.is_connected(_on_settings_changed):
+			settings.changed.connect(_on_settings_changed)
 	on = quality >= 1 and RenderingServer.get_current_rendering_method() != "gl_compatibility"
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--mirror-dump="):
 			_dump = a.get_slice("=", 1)
 	RenderingServer.global_shader_parameter_set("mirror_on", 0.0)
-	if not on:
+	if on:
+		_ensure_setup()
+
+
+func _ensure_setup() -> void:
+	if vp == null:
+		vp = SubViewport.new()
+		vp.name = "WaterMirrorView"
+		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		vp.msaa_3d = Viewport.MSAA_DISABLED
+		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+		vp.use_taa = false
+		vp.positional_shadow_atlas_size = 0
+		# (The city's occluders assume an eye above the ground; the mirror's is
+		# below the water.)
+		vp.use_occlusion_culling = false
+		vp.transparent_bg = false
+		add_child(vp)
+		cam = Camera3D.new()
+		cam.cull_mask = 0xFFFFF & ~LAYER
+		cam.near = 0.4
+		vp.add_child(cam)
+		RenderingServer.global_shader_parameter_set("mirror_tex", vp.get_texture())
+	vp.mesh_lod_threshold = 6.0 if quality >= 2 else 10.0
+	cam.far = 3200.0 if quality >= 2 else 2400.0
+	if not RenderingServer.frame_pre_draw.is_connected(_pre_draw):
+		RenderingServer.frame_pre_draw.connect(_pre_draw)
+
+
+func _on_settings_changed() -> void:
+	var settings := get_node_or_null("/root/Settings")
+	if settings == null:
 		return
-	vp = SubViewport.new()
-	vp.name = "WaterMirrorView"
-	vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	vp.msaa_3d = Viewport.MSAA_DISABLED
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
-	vp.use_taa = false
-	vp.mesh_lod_threshold = 4.0 if quality >= 2 else 8.0
-	vp.positional_shadow_atlas_size = 0
-	# (The city's occluders assume an eye above the ground; the mirror's is
-	# below the water.)
-	vp.use_occlusion_culling = false
-	vp.transparent_bg = false
-	add_child(vp)
-	cam = Camera3D.new()
-	cam.cull_mask = 0xFFFFF & ~LAYER
-	cam.near = 0.4
-	cam.far = 4500.0 if quality >= 2 else 3800.0   # (the skyline across the strait is 1.5-2.5 km off)
-	vp.add_child(cam)
-	RenderingServer.global_shader_parameter_set("mirror_tex", vp.get_texture())
-	RenderingServer.frame_pre_draw.connect(_pre_draw)
+	quality = clampi(int(settings.quality), 0, 2)
+	on = quality >= 1 and RenderingServer.get_current_rendering_method() != "gl_compatibility"
+	if not on:
+		RenderingServer.global_shader_parameter_set("mirror_on", 0.0)
+		if vp:
+			vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
+		_ensure_setup()
 
 
 func _exit_tree() -> void:
+	var settings := get_node_or_null("/root/Settings")
+	if settings and settings.changed.is_connected(_on_settings_changed):
+		settings.changed.disconnect(_on_settings_changed)
 	if RenderingServer.frame_pre_draw.is_connected(_pre_draw):
 		RenderingServer.frame_pre_draw.disconnect(_pre_draw)
 
@@ -167,16 +191,27 @@ func _water_in_view(c: Camera3D) -> bool:
 	if _frame % 6 != 0:
 		return _seen
 	_seen = false
+	var space: PhysicsDirectSpaceState3D = null
+	if cp.y < 85.0:
+		var w3d := get_viewport().find_world_3d()
+		if w3d:
+			space = w3d.direct_space_state
 	for gy in 4:
 		for gx in 5:
 			var d := c.project_ray_normal(r * Vector2(0.05 + 0.225 * gx, 0.4 + 0.19 * gy))
 			if d.y >= -0.002:
 				continue
 			var hit_t := (PLANE_Y - cp.y) / d.y
-			if hit_t > 3000.0:
+			if hit_t > 2400.0:
 				continue
 			var hp := cp + d * hit_t
 			if not water_fn.is_valid() or bool(water_fn.call(hp)):
+				# Skip rendering the full second 3D pass when downtown skyscrapers
+				# completely occlude the distant sea along this ray.
+				if space != null and hit_t > 55.0:
+					var q := PhysicsRayQueryParameters3D.create(cp, hp - d * 2.0, 1)
+					if not space.intersect_ray(q).is_empty():
+						continue
 				_seen = true
 				return true
 	return false

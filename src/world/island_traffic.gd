@@ -118,13 +118,29 @@ func crossing_blocked(a: Vector2, b: Vector2) -> bool:
 	return false
 
 
+var _lod_acc := 0.0
+
+
 func _process(dt: float) -> void:
 	if _mm.is_empty():
 		return
 	var cam: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
-	if cam != null and cam.global_position.y < -100.0:
-		return
-	dt = minf(dt, 0.1)
+	if cam != null:
+		if cam.global_position.y < -100.0:
+			return
+		# Simulation LOD: when far from Skyport Island (> 900 m), step at 4 Hz
+		# instead of sorting lanes and uploading MultiMeshes every frame.
+		if SkyportIsland.distance_to(cam.global_position) > 900.0:
+			_lod_acc += dt
+			if _lod_acc < 0.25:
+				return
+			dt = minf(_lod_acc, 0.25)
+			_lod_acc = 0.0
+		else:
+			_lod_acc = 0.0
+			dt = minf(dt, 0.1)
+	else:
+		dt = minf(dt, 0.1)
 	# Ahead-of-me on the same lane: sort each lane's cars by s.
 	var by_lane := {}
 	for c in cars:

@@ -395,7 +395,10 @@ func _place_ship(sh: Dictionary, dt: float, snap := false) -> void:
 	var n: Node3D = sh["node"]
 	n.transform = Transform3D(Basis.from_euler(Vector3(pitch, y, roll)),
 		Vector3(p.x, SEA_Y + heave, p.z))
-	var wake := n.get_node_or_null("Wake") as Node3D
+	var wake: Node3D = sh.get("wake")
+	if wake == null and not sh.has("wake"):
+		wake = n.get_node_or_null("Wake") as Node3D
+		sh["wake"] = wake
 	if wake:
 		var sp_k := clampf(float(sh["speed"]) / SHIP_SPEED, 0.0, 1.0)
 		wake.visible = String(sh["state"]) == "sail" and sp_k > 0.12 and not reverse_astern
@@ -668,11 +671,20 @@ func _gulls() -> void:
 
 
 # ------------------------------------------------------------ update
+var _lod_acc := 0.0
+
+
 func _process(dt: float) -> void:
 	var cam: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
 	if cam != null and cam.global_position.y < -100.0:
 		return
-	dt = minf(dt, 0.1)
+	# Ships, boats, helicopter and airliner are far-field ambiance: update at
+	# ~20 Hz instead of every frame (cuts SeaAndSky CPU by ~3x with smooth motion).
+	_lod_acc += dt
+	if _lod_acc < 0.048:
+		return
+	dt = minf(_lod_acc, 0.1)
+	_lod_acc = 0.0
 	_time += dt
 	for sh in _ships:
 		_update_ship(sh, dt)

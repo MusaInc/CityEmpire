@@ -814,25 +814,26 @@ func _process(dt: float) -> void:
 			pr["fade"] = minf(float(pr["fade"]) + dt / 0.9, 1.0)
 		var p0: Vector3 = pr["pos"]
 		var d2_focus := (p0.x - fx) * (p0.x - fx) + (p0.z - fz) * (p0.z - fz) if p0 != Vector3.ZERO else 0.0
-		# (2026-11-27 engine pass) Simulation LOD: everyone within 48 m
-		# steps every frame; further out (where they're only a few pixels
-		# tall and don't dodge or browse anyway) every 2nd frame, past 75 m
-		# every 3rd, on staggered frames, with the time they skipped. They
-		# walk the same paths at the same speeds.
-		var every := 1 if d2_focus < 48.0 * 48.0 or p0 == Vector3.ZERO else (2 if d2_focus < 75.0 * 75.0 else 3)
+		# Simulation LOD: <36 m every frame, <64 m every 2nd, <96 m every 3rd,
+		# >=96 m every 4th frame, staggered by slot with accumulated dt.
+		var every := 1 if d2_focus < 36.0 * 36.0 or p0 == Vector3.ZERO else (2 if d2_focus < 64.0 * 64.0 else (3 if d2_focus < 96.0 * 96.0 else 4))
+		var slot := int(pr.get("slot", 0))
 		var lag := float(pr.get("lag", 0.0)) + dt
-		if every > 1 and (frame + int(pr.get("slot", 0))) % every != 0:
+		if every > 1 and (frame + slot) % every != 0:
 			pr["lag"] = lag
 		else:
 			pr["lag"] = 0.0
-			_step(pr, minf(lag, 0.1), me, eye, d2_focus)
+			_step(pr, minf(lag, 0.14), me, eye, d2_focus)
 		var p: Vector3 = pr["pos"]
 		if pr["state"] == "gone":
 			_recycle_person(pr)
 			continue
-		# Out of range: they leave only off camera (or once they're specks beyond DROP).
-		var dd := Vector2(p.x - fx, p.z - fz).length()
-		if dd > DROP or dd > keep_r and _unseen(p, 108.0):
+		# Out of range: squared-distance fast path; only run frustum _unseen()
+		# check every 4th frame per pedestrian.
+		var dx_f := p.x - fx
+		var dz_f := p.z - fz
+		var dd2 := dx_f * dx_f + dz_f * dz_f
+		if dd2 > DROP * DROP or (dd2 > keep_r * keep_r and ((frame + slot) & 3) == 0 and _unseen(p, 108.0)):
 			_recycle_person(pr)
 			continue
 		keep.append(pr)

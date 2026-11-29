@@ -1748,13 +1748,29 @@ func _free_near() -> void:
 	body = null
 
 
-func _drain_retire(budget := 64) -> void:
-	var n := 0
-	while not _retire_queue.is_empty() and n < budget:
+func _drain_retire(budget := 48) -> void:
+	var freed := 0
+	var ops := 0
+	var max_ops := budget * 2
+	while not _retire_queue.is_empty() and freed < budget and ops < max_ops:
 		var node: Node = _retire_queue.pop_back()
-		if is_instance_valid(node):
+		ops += 1
+		if not is_instance_valid(node):
+			continue
+		var cc := node.get_child_count()
+		if cc > 0:
+			# Expand container subtrees one level at a time so ~2,500 Skyport
+			# near nodes are freed across frames instead of in one 500 ms spike.
+			_retire_queue.append(node)
+			var take := mini(cc, 24)
+			for _i in take:
+				var ch := node.get_child(node.get_child_count() - 1)
+				node.remove_child(ch)
+				_retire_queue.append(ch)
+				ops += 1
+		else:
 			node.queue_free()
-		n += 1
+			freed += 1
 
 
 func _exit_tree() -> void:

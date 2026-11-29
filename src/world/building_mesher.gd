@@ -62,6 +62,9 @@ var indices := PackedInt32Array()
 ## CityLayout.bxf). Identity = world.
 var xf := Transform3D.IDENTITY
 var _xf_on := false
+## Optional separate mesher for unloaded shopfront proxy quads (drawn only > 62 m
+## so building.gdshader needs no fragment discard and keeps hardware Early-Z).
+var proxy_target: BuildingMesher = null
 
 
 func _begin(b: Dictionary) -> void:
@@ -595,6 +598,7 @@ func _facade_tier(t: Array, col: Color, kind: float, style: float, seed: float, 
 
 
 func _street_front_proxy(t: Array, opening: Dictionary, col: Color, seed: float) -> void:
+	var target: BuildingMesher = proxy_target if proxy_target != null else self
 	var face := _face(t, int(opening["face"]))
 	var left := float(opening["oa0"]) + 0.07
 	var right := float(opening["oa1"]) - 0.07
@@ -602,9 +606,12 @@ func _street_front_proxy(t: Array, opening: Dictionary, col: Color, seed: float)
 	var hi := float(opening["oy1"]) - 0.045
 	var u := right - left
 	var h := hi - lo
-	quad(_fpt(face, left, -0.035, hi), _fpt(face, right, -0.035, hi),
+	target.xf = xf
+	target._xf_on = _xf_on
+	target.quad(_fpt(face, left, -0.035, hi), _fpt(face, right, -0.035, hi),
 		_fpt(face, right, -0.035, lo), _fpt(face, left, -0.035, lo), face[2],
 		Vector2(0.0, h), Vector2(u, h), Vector2(u, 0.0), Vector2.ZERO, col, KIND_GLASS, 30.5, seed)
+	target._xf_on = false
 
 
 

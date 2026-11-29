@@ -136,11 +136,20 @@ func _island(dt: float) -> IslandTraffic:
 	return _island_cache
 
 
+var _tick_acc := 0.0
+
+
 func _process(dt: float) -> void:
 	if game == null or game.world == null or _wheel_mmi == null or game.state != "play" or get_tree().paused:
 		return
 	if game.garage and game.garage.inside:
 		return
+	# Cap wheel/driver MultiMesh rebuilds at ~30 Hz (halves CPU & GPU upload
+	# overhead on 60 Hz mobile devices while keeping near traffic wheels smooth).
+	_tick_acc += dt
+	if _tick_acc < 0.031:
+		return
+	_tick_acc = 0.0
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		return

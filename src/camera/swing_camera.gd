@@ -123,6 +123,9 @@ var _mask := 1 | (1 << 1)
 
 
 func _ready() -> void:
+	# SwingCamera tracks smoothly in _process(); opt out of physics interpolation
+	# so Godot doesn't warn on per-frame camera updates while physics bodies stay interpolated.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	cam = Camera3D.new()
 	cam.name = "Camera"
 	cam.fov = base_fov

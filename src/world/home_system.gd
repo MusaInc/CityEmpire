@@ -140,9 +140,9 @@ func _physics_process(dt: float) -> void:
 	if player == null:
 		return
 	_cool = maxf(_cool - dt, 0.0)
+	var id := inside() if state == "" else ""
 	if camera:
 		# Indoors at a home: tilt the view down so the city fills the window.
-		var id := inside() if state == "" else ""
 		camera.look_down = 0.0
 		if id != "":
 			# Tilted down to the city only while looking out of the window; into
@@ -152,7 +152,7 @@ func _physics_process(dt: float) -> void:
 			fwd = Vector3(fwd.x, 0.0, fwd.z).normalized()
 			camera.look_down = _tilt(hm) * smoothstep(0.2, 0.8, fwd.dot(Apartments.outward(hm)))
 		camera.indoor_ceiling = ceiling(home_by_id(id)) if id != "" else INF
-	player.indoors = state == "" and inside() != ""
+	player.indoors = id != ""
 	if state != "":
 		_run(dt)
 		return

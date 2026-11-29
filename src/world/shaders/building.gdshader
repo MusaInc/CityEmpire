@@ -461,11 +461,9 @@ void fragment() {
 	vec3 base = COLOR.rgb;
 	float style = floor(UV2.x);
 	if (v_kind == KIND_GLASS && style == 30.0) {
-		// Closed representation for the unloaded frontage. Follow the
-		// facade only, so there is no transparent overlay over a nearby room.
-		if (camera_distance < 62.0) {
-			discard;
-		}
+		// Closed representation for the unloaded frontage (visibility_range_begin
+		// on FrontProxies hides it inside 62 m without fragment discard, keeping
+		// hardware Early-Z / HSR enabled on all city buildings).
 		// Keep the basic storefront composition visible after the real room
 		// streams out: a masonry sill, display bays and a glazed transom.
 		vec2 bay = vec2(UV.x / 1.95, UV.y);

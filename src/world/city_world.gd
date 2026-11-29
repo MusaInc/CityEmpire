@@ -173,6 +173,7 @@ var _props_by_chunk := {}
 var _planter_spots := {}  # (trees in planters are never thinned out: a bare planter reads as an empty box)
 var _all_keys: Array[Vector2i] = []
 var _loaded := {}      # key -> Node3D
+var _retire_chunks: Array[Node3D] = []
 ## Far versions of every chunk (FarCity), shown while a chunk isn't loaded.
 var far_city: FarCity
 var _pending := {}     # key -> WorkerThreadPool task id
@@ -412,6 +413,10 @@ func _exit_tree() -> void:
 	for task in _refreshing.values():
 		WorkerThreadPool.wait_for_task_completion(task)
 	_refreshing.clear()
+	for chunk in _retire_chunks:
+		if is_instance_valid(chunk):
+			chunk.free()
+	_retire_chunks.clear()
 	_results.clear()
 	_lamps_by_chunk.clear()
 	_ground_cache.clear()
@@ -2389,8 +2394,10 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 		camera_axis = Vector2(cf.x, cf.z).normalized()
 	var fwd := v2.normalized() if speed > 3.5 else camera_axis
 	# Keep both the direction of travel and the view represented when the
-	# driver pans sideways. Extend a narrow corridor instead of a second circle.
-	var lead := clampf(speed * 4.2, 0.0, 320.0)
+	# driver pans sideways. Extend a narrow corridor instead of a second circle,
+	# scaling further ahead at aviation/high-speed velocities.
+	var max_lead := 520.0 if (speed > 45.0 or elevation > 30.0) else 340.0
+	var lead := clampf(speed * 4.5, 0.0, max_lead)
 	if here.distance_squared_to(_stream_pos) > 7.0 * 7.0 or fwd.distance_squared_to(_stream_axis) > 0.03 \
 			or camera_axis.distance_squared_to(_stream_cam_axis) > 0.12 \
 			or absf(vista_range - _stream_vista) > 12.0 or absf(lead - _stream_lead) > 15.0:
@@ -2419,17 +2426,24 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 				want[key] = sqrt(d2) * (1.0 - 0.32 * maxf(facing, 0.0) - 0.13 * maxf(camera_facing, 0.0) + 0.38 * maxf(-facing, 0.0))
 			elif _loaded.has(key) and d2 > pow(radius + CHUNK * 0.45, 2.0):
 				var old := _loaded[key] as Node3D
+				old.visible = false
+				old.process_mode = Node.PROCESS_MODE_DISABLED
 				remove_child(old)
 				_loaded.erase(key)
 				if far_city:
 					far_city.set_streamed(key, false)
-				old.queue_free()
+				_retire_chunks.append(old)
 		_want = want
 		_stream_order = want.keys()
 		_stream_order.sort_custom(func(a, b): return _want[a] < _want[b])
 		_stream_cursor = 0
+	if not _retire_chunks.is_empty():
+		var retired: Node3D = _retire_chunks.pop_front()
+		if is_instance_valid(retired):
+			retired.queue_free()
 	var in_flight := _pending.size()
-	while _stream_cursor < _stream_order.size() and in_flight < 3:
+	var max_flight := 4 if speed > 20.0 else 3
+	while _stream_cursor < _stream_order.size() and in_flight < max_flight:
 		var key: Vector2i = _stream_order[_stream_cursor]
 		_stream_cursor += 1
 		_mutex.lock()
@@ -2450,12 +2464,13 @@ func _ready_order(keys: Array) -> Array:
 
 
 func _request(key: Vector2i) -> void:
-	_pending[key] = WorkerThreadPool.add_task(_generate.bind(key), false, "city chunk")
+	var need_low := far_city == null or far_city.low_mesh(key) == null
+	_pending[key] = WorkerThreadPool.add_task(_generate.bind(key, need_low), false, "city chunk")
 
 
-func _generate(key: Vector2i) -> void:
+func _generate(key: Vector2i, need_low := true) -> void:
 	var t0 := Time.get_ticks_usec()
-	var res := generate_chunk_arrays(key)
+	var res := generate_chunk_arrays(key, need_low)
 	res["usec"] = Time.get_ticks_usec() - t0
 	_mutex.lock()
 	_results[key] = res
@@ -2463,28 +2478,33 @@ func _generate(key: Vector2i) -> void:
 
 
 ## Pure data: mesh arrays for one chunk. Safe to call from worker threads.
-func generate_chunk_arrays(key: Vector2i) -> Dictionary:
+func generate_chunk_arrays(key: Vector2i, need_low := true) -> Dictionary:
 	var rect := Rect2(Vector2(key) * CHUNK, Vector2(CHUNK, CHUNK))
 	var detail := BuildingMesher.new()
-	var low := BuildingMesher.new()
+	var front_proxies := BuildingMesher.new()
+	detail.proxy_target = front_proxies
+	var low := BuildingMesher.new() if need_low else null
 	var feats := BuildingMesher.new()
 	var col_human: Array = []
 	for b in _by_chunk.get(key, []):
 		detail.add_building(b, true)
-		low.add_building(b, false)
+		if low != null:
+			low.add_building(b, false)
 		if b["kind"] == "normal":
 			var bf := BuildingMesher.features(b)
 			feats.add_features(b)
 			if not (bf["col_human"] as Array).is_empty():
 				col_human.append([CityLayout.bxf(b), bf["col_human"]])
 			detail.add_skyline(b)
-			low.add_skyline(b)
+			if low != null:
+				low.add_skyline(b)
 	var gm := BuildingMesher.new()
 	gm.add_ground(layout, rect)
 	var furn: Variant = _furniture_arrays(key)
 	return {
 		"detail": null if detail.is_empty() else detail.arrays(),
-		"low": null if low.is_empty() else low.arrays(),
+		"front_proxies": null if front_proxies.is_empty() else front_proxies.arrays(),
+		"low": null if (low == null or low.is_empty()) else low.arrays(),
 		"features": null if feats.is_empty() else feats.arrays(),
 		"col_human": col_human,
 		"ground": null if gm.is_empty() else gm.arrays(),
@@ -2695,9 +2715,23 @@ func _instantiate(key: Vector2i, res: Dictionary) -> void:
 			sh.mesh = low
 			sh.material_override = _shadow_mat if _shadow_mat else building_mat
 			sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-			sh.visibility_range_end = detail_range
-			sh.visibility_range_end_margin = 30.0
+			# Sun directional shadow max distance is at most 180 m; avoid submitting
+			# distant ShadowProxy chunks to the shadow pass.
+			sh.visibility_range_end = minf(detail_range, 195.0)
+			sh.visibility_range_end_margin = 20.0
 			root.add_child(sh)
+	var fprox := _mesh_from(res.get("front_proxies"))
+	if fprox:
+		var fp := MeshInstance3D.new()
+		fp.name = "FrontProxies"
+		fp.mesh = fprox
+		fp.material_override = building_mat
+		fp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fp.visibility_range_begin = 62.0
+		fp.visibility_range_begin_margin = 4.0
+		fp.visibility_range_end = detail_range
+		fp.visibility_range_end_margin = 30.0
+		root.add_child(fp)
 	var feats := _mesh_from(res.get("features"))
 	if feats:
 		var fi := MeshInstance3D.new()

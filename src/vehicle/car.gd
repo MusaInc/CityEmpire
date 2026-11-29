@@ -146,6 +146,7 @@ var _was_air := false
 var _air_peak_fall := 0.0
 var _gear_timer := 0.0
 var _impacts: Array = []       # filled in _integrate_forces, handled in _physics_process
+var _loads := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 var _steps: Array = []         # low contacts with the world: [at, normal, dv]
 var _time := 0.0
 var visual: Node3D             # CarVisual (optional)
@@ -575,7 +576,11 @@ func _physics_process(dt: float) -> void:
 	var ground := 0
 	var drv: String = spec["drive"]
 	var n_driven := 2 if drv != "awd" else 4
-	var loads := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	var loads := _loads
+	loads[0] = 0.0
+	loads[1] = 0.0
+	loads[2] = 0.0
+	loads[3] = 0.0
 	var rear_sliding := 0.0
 	var roll_lift: float = spec.get("com_y", 0.4) * spec.get("roll_center", 0.75)
 	for i in 4:

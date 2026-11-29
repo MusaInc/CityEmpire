@@ -346,7 +346,13 @@ func _build_lift(tier: int, style := "apartment") -> void:
 	lift.visible = inside
 
 
+static var _mat_cache := {}
+
+
 func _mat(c: Color, rough: float, metal := 0.0, emit := Color.BLACK, energy := 2.2) -> StandardMaterial3D:
+	var key := [c.to_rgba32(), roundi(rough * 100.0), roundi(metal * 100.0), emit.to_rgba32(), roundi(energy * 100.0)]
+	if _mat_cache.has(key):
+		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = c
 	m.roughness = rough
@@ -355,6 +361,7 @@ func _mat(c: Color, rough: float, metal := 0.0, emit := Color.BLACK, energy := 2
 		m.emission_enabled = true
 		m.emission = emit
 		m.emission_energy_multiplier = energy
+	_mat_cache[key] = m
 	return m
 
 

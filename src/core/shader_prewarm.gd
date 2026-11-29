@@ -10,6 +10,17 @@ extends Node3D
 signal done
 
 const SHADERS := [
+	"res://src/world/shaders/building.gdshader",
+	"res://src/world/shaders/ground.gdshader",
+	"res://src/world/shaders/island_ground.gdshader",
+	"res://src/world/shaders/shopfront.gdshader",
+	"res://src/world/shaders/tree_canopy.gdshader",
+	"res://src/world/shaders/tree_bark.gdshader",
+	"res://src/world/shaders/tree_impostor.gdshader",
+	"res://src/world/shaders/foliage.gdshader",
+	"res://src/world/shaders/furniture.gdshader",
+	"res://src/world/shaders/skyport_kit.gdshader",
+	"res://src/world/shaders/terminal_surface.gdshader",
 	"res://src/world/shaders/rain.gdshader",
 	"res://src/world/shaders/beacon.gdshader",
 	"res://src/world/shaders/home_floor.gdshader",
@@ -18,6 +29,8 @@ const SHADERS := [
 	"res://src/world/shaders/ad_glow.gdshader",
 	"res://src/world/shaders/lamp_glow.gdshader",
 	"res://src/world/shaders/traffic_path_beam.gdshader",
+	"res://src/world/shaders/traffic_glass.gdshader",
+	"res://src/world/shaders/traffic_path_glass.gdshader",
 	"res://src/world/shaders/birds.gdshader",
 	"res://src/world/shaders/pedestrian.gdshader",
 	"res://src/world/shaders/traffic.gdshader",

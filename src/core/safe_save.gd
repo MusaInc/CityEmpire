@@ -33,6 +33,7 @@ static func write(path: String, data: Dictionary) -> String:
 ## play never waits on the disk. done(err) is called on the main thread.
 ## A save already in flight makes this one skip (the next autosave runs).
 static var _busy := false
+static var _busy_mutex := Mutex.new()
 static var _task := -1
 
 
@@ -40,13 +41,18 @@ static func write_async(path: String, data: Dictionary, done := Callable()) -> b
 	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
 		WorkerThreadPool.wait_for_task_completion(_task)   # (finished: release it)
 		_task = -1
+	_busy_mutex.lock()
 	if _busy:
+		_busy_mutex.unlock()
 		return false
-	var text := JSON.stringify(data)
 	_busy = true
+	_busy_mutex.unlock()
+	var text := JSON.stringify(data)
 	_task = WorkerThreadPool.add_task(func():
 		var err := write_text(path, text)
+		_busy_mutex.lock()
 		_busy = false
+		_busy_mutex.unlock()
 		if done.is_valid():
 			done.call_deferred(err), false, "autosave")
 	return true

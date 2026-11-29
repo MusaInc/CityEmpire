@@ -201,15 +201,21 @@ func _half(w: CityWorld, k: int) -> Vector2:
 
 
 ## Do my footprint (centre `at`, my yaw) and theirs overlap? 2-D separating axes.
+## Zero-allocation inline SAT (avoids 3 Array allocs per test in _physics_process).
 static func _hits(me: Car, at: Vector3, mh: Vector2, xf: Transform3D, oh: Vector2) -> bool:
-	var ax := [Vector2(me.global_basis.x.x, me.global_basis.x.z).normalized(), Vector2(me.global_basis.z.x, me.global_basis.z.z).normalized()]
-	var bx := [Vector2(xf.basis.x.x, xf.basis.x.z).normalized(), Vector2(xf.basis.z.x, xf.basis.z.z).normalized()]
+	var a0 := Vector2(me.global_basis.x.x, me.global_basis.x.z).normalized()
+	var a1 := Vector2(me.global_basis.z.x, me.global_basis.z.z).normalized()
+	var b0 := Vector2(xf.basis.x.x, xf.basis.x.z).normalized()
+	var b1 := Vector2(xf.basis.z.x, xf.basis.z.z).normalized()
 	var d := Vector2(xf.origin.x - at.x, xf.origin.z - at.z)
-	for axis: Vector2 in ax + bx:
-		var ra: float = mh.x * absf((ax[0] as Vector2).dot(axis)) + mh.y * absf((ax[1] as Vector2).dot(axis))
-		var rb: float = oh.x * absf((bx[0] as Vector2).dot(axis)) + oh.y * absf((bx[1] as Vector2).dot(axis))
-		if absf(d.dot(axis)) > ra + rb:
-			return false
+	if absf(d.dot(a0)) > mh.x + oh.x * absf(b0.dot(a0)) + oh.y * absf(b1.dot(a0)):
+		return false
+	if absf(d.dot(a1)) > mh.y + oh.x * absf(b0.dot(a1)) + oh.y * absf(b1.dot(a1)):
+		return false
+	if absf(d.dot(b0)) > oh.x + mh.x * absf(a0.dot(b0)) + mh.y * absf(a1.dot(b0)):
+		return false
+	if absf(d.dot(b1)) > oh.y + mh.x * absf(a0.dot(b1)) + mh.y * absf(a1.dot(b1)):
+		return false
 	return true
 
 

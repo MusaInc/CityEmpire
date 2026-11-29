@@ -39,8 +39,20 @@ static func classify(model := "", ram_bytes := -1) -> Dictionary:
 		tier = "mid"
 	match tier:
 		"high":
-			return {"tier": tier, "quality": 2, "fps_60": true}
+			return {"tier": tier, "quality": 2, "fps_60": true, "memory_budget_mb": 1600.0}
 		"mid":
-			return {"tier": tier, "quality": 1, "fps_60": true}
+			return {"tier": tier, "quality": 1, "fps_60": true, "memory_budget_mb": 1150.0}
 		_:
-			return {"tier": tier, "quality": 0, "fps_60": false}
+			return {"tier": tier, "quality": 0, "fps_60": false, "memory_budget_mb": 750.0}
+
+
+static func memory_budget_mb(tier := "") -> float:
+	match tier:
+		"high":
+			return 1600.0
+		"mid":
+			return 1150.0
+		"low":
+			return 750.0
+		_:
+			return 2400.0
