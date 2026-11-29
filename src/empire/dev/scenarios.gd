@@ -990,6 +990,69 @@ func scenario_bench() -> void:
 	b.queue_free()
 
 
+## Phase 3 high-speed driving streaming & visual continuity benchmark:
+## Drives across Commercial Island -> Skyport -> Westbank while sampling
+## streaming readiness, prebaked sector hits, draw calls, and optional continuous
+## traversal screenshots (--drive-shots=<dir>).
+func scenario_drive_bench() -> void:
+	print("--- DRIVE_BENCH: high-speed streaming & traversal benchmark")
+	var b := Bench.new()
+	b.game = game
+	game.add_child(b)
+	var e := game.empire
+	e.personal_cash = 9000000.0
+	var vid := String(e.vehicles[0]["id"])
+	await stand(game.player.global_position)
+	game.enter_vehicle(vid)
+	await wait(0.5)
+	var car: Car = game.cars[vid]
+	game.drive_input.enabled = false
+	var start := Premises.door_point(game.starter_unit())
+	var shot_dir := String(game.args.get("drive-shots", ""))
+	if shot_dir != "":
+		DirAccess.make_dir_recursive_absolute(shot_dir)
+	var shot_idx := [0]
+	var snap := func(tag: String) -> void:
+		if shot_dir == "":
+			return
+		var img := get_viewport().get_texture().get_image()
+		if img:
+			img.save_png("%s/%02d_%s.png" % [shot_dir, int(shot_idx[0]), tag])
+			shot_idx[0] = int(shot_idx[0]) + 1
+	var top := float(game.args.get("bench-speed", "32"))
+	var legs: Array = []
+	if game.skyport_play:
+		legs.append(["to_skyport", game.skyport_play.site("terminal").get("door", start)])
+	legs.append(["to_westbank", Vector3(-800, 0, 0)])
+	legs.append(["to_centre", start])
+	var only_legs := String(game.args.get("bench-legs", "")).split(",", false)
+	b.start()
+	for leg: Array in legs:
+		if not only_legs.is_empty() and not (String(leg[0]) in only_legs):
+			continue
+		b.phase(leg[0])
+		snap.call(String(leg[0]) + "_start")
+		var r := await _drive_route(car, leg[1], top, 240.0)
+		snap.call(String(leg[0]) + "_end")
+		var s0 := game.world.stream_stats()
+		var s1 := game.world.mainland.stream_stats() if game.world.mainland else {}
+		print("DRIVE_BENCH %s stream city=%s west=%s" % [leg[0], s0, s1])
+		check(r["ok"], "DRIVE_BENCH %s: %.0f m (top %.0f m/s, ready %.0f%%, baked %d)" % [
+			leg[0], float(r.get("dist", 0.0)), float(r.get("vmax", 0.0)),
+			float(s0.get("ready_pct", 100.0)), int(s0.get("sector_hits", 0)) + int(s1.get("sector_hits", 0))])
+	b.phase("")
+	b.stop()
+	var out := b.report()
+	out["stream_city"] = game.world.stream_stats()
+	if game.world.mainland:
+		out["stream_westbank"] = game.world.mainland.stream_stats()
+	if game.args.has("bench-out"):
+		var f := FileAccess.open(String(game.args["bench-out"]), FileAccess.WRITE)
+		if f:
+			f.store_string(JSON.stringify(out, "  "))
+	b.queue_free()
+
+
 ## GL (2026-11-27): the whole loop, played: home → lift hall → into the
 ## cabin → ▼ Vehicle Collection (a real ride: doors shut, the indicator
 ## counts B1, B2, you're carried into the garage cabin and its doors open)
@@ -2504,6 +2567,8 @@ func _run() -> void:
 		await scenario_ga()
 	if _which.split(",").has("BENCH"):
 		await scenario_bench()
+	if _which.split(",").has("DRIVE_BENCH"):
+		await scenario_drive_bench()
 	if _which.split(",").has("GL"):
 		await scenario_gl()
 	if _which.split(",").has("EV"):

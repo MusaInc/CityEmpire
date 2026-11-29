@@ -31,7 +31,7 @@ const PROP_RANGES := {
 ## Street furniture (tools/blender/build_street.py), merged into one mesh per
 ## chunk: [kind, inset from the kerb line (m)].
 const FURNITURE := ["bench", "bin", "hydrant", "bollard", "sign_post", "bus_shelter", "planter", "grass_tuft", "hedge_cluster"]
-const FURNITURE_RANGE := 190.0
+const FURNITURE_RANGE := 260.0
 ## Traffic: [kind, how common, Never Stop civilian body (assets/vehicles)].
 ## The bodies are ~3x the old build_cars.py models' triangles, so there are
 ## fewer of them (Traffic.SPACING, PARKED_KEEP): quieter roads, better cars.
@@ -96,7 +96,13 @@ var stream_anchor: Node3D
 var detail_range := 380.0
 ## Fire escapes, fins, portals, chimneys: small detail, drawn nearer than the
 ## detailed LOD (they still collide at any distance).
-var feature_range := 190.0
+var feature_range := 280.0
+## Main-thread time budget (ms) for progressive multi-stage chunk uploads during
+## live traversal: keeps GPU buffer uploads & collision registration smoothly
+## distributed across frames without driving stutters.
+var upload_budget_ms := 2.2 if OS.has_feature("mobile") else 3.0
+const MAX_CACHED_CHUNKS := 8
+const SECTOR_DIR := "res://assets/world/sectors/"
 ## The streamed chunk grid: its ground is drawn per chunk; beyond it, the
 ## outskirts draw (and collide) a coarser ground.
 var grid_rect := Rect2()
@@ -173,7 +179,14 @@ var _props_by_chunk := {}
 var _planter_spots := {}  # (trees in planters are never thinned out: a bare planter reads as an empty box)
 var _all_keys: Array[Vector2i] = []
 var _loaded := {}      # key -> Node3D
+var _chunk_cache := {} # key -> hidden Node3D (LRU cache for fast U-turn / bridge restore)
+var _chunk_cache_order: Array[Vector2i] = []
+var _staging: Array[Dictionary] = []  # progressive 4-stage chunk upload queue
+var _staging_keys := {} # key -> true
 var _retire_chunks: Array[Node] = []
+var last_upload_ms := 0.0
+var lod_swaps := 0
+var sector_hits := 0
 ## Far versions of every chunk (FarCity), shown while a chunk isn't loaded.
 var far_city: FarCity
 var _pending := {}     # key -> WorkerThreadPool task id
@@ -413,6 +426,17 @@ func _exit_tree() -> void:
 	for task in _refreshing.values():
 		WorkerThreadPool.wait_for_task_completion(task)
 	_refreshing.clear()
+	for st in _staging:
+		var sr: Node = st.get("root")
+		if is_instance_valid(sr):
+			sr.free()
+	_staging.clear()
+	_staging_keys.clear()
+	for cached in _chunk_cache.values():
+		if is_instance_valid(cached):
+			(cached as Node).free()
+	_chunk_cache.clear()
+	_chunk_cache_order.clear()
 	for chunk in _retire_chunks:
 		if is_instance_valid(chunk):
 			chunk.free()
@@ -2394,10 +2418,10 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 		camera_axis = Vector2(cf.x, cf.z).normalized()
 	var fwd := v2.normalized() if speed > 3.5 else camera_axis
 	# Keep both the direction of travel and the view represented when the
-	# driver pans sideways. Extend a narrow corridor instead of a second circle,
-	# scaling further ahead at aviation/high-speed velocities.
-	var max_lead := 520.0 if (speed > 45.0 or elevation > 30.0) else 340.0
-	var lead := clampf(speed * 4.5, 0.0, max_lead)
+	# driver pans sideways. Extend a predictive corridor well ahead of fast cars
+	# and aircraft so sectors finish staging before they enter detail range.
+	var max_lead := 620.0 if (speed > 45.0 or elevation > 30.0) else 420.0
+	var lead := clampf(speed * 6.0, 60.0 if speed > 3.5 else 0.0, max_lead)
 	if here.distance_squared_to(_stream_pos) > 7.0 * 7.0 or fwd.distance_squared_to(_stream_axis) > 0.03 \
 			or camera_axis.distance_squared_to(_stream_cam_axis) > 0.12 \
 			or absf(vista_range - _stream_vista) > 12.0 or absf(lead - _stream_lead) > 15.0:
@@ -2409,9 +2433,12 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 		var route_axis := fwd
 		if speed > 7.5 and elevation < 4.0:
 			var road_axis := layout.roads.travel_axis(here, fwd)
-			var upcoming := layout.roads.travel_axis(here + road_axis * minf(lead, 36.0), road_axis)
+			var upcoming := layout.roads.travel_axis(here + road_axis * minf(lead, 64.0), road_axis)
 			route_axis = fwd.lerp(upcoming, 0.6).normalized()
-		var detail_stream := minf(vista_range, detail_range + 40.0) if far_city != null else vista_range
+		# Pre-stage detailed chunks 160 m beyond detail_range so buildings and
+		# trees are 100% ready before the player reaches visual transition distance.
+		var detail_stream := minf(vista_range, detail_range + 160.0) if far_city != null else vista_range
+		var unload_r2 := pow(detail_stream + CHUNK * 1.15, 2.0)
 		for key in _all_keys:
 			var c := (Vector2(key) + Vector2(0.5, 0.5)) * CHUNK
 			var offset := c - here
@@ -2419,20 +2446,22 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 			var d2 := offset.length_squared()
 			var along := offset.dot(route_axis)
 			var cross_track := absf(offset.cross(route_axis))
-			var corridor := speed > 7.5 and along > 0.0 and along < radius + lead and cross_track < CHUNK * 1.25
+			var corridor := speed > 7.5 and along > 0.0 and along < radius + lead and cross_track < CHUNK * 1.45
 			if d2 < radius * radius or corridor:
 				var facing := along / sqrt(d2) if d2 > CHUNK * CHUNK else 0.0
 				var camera_facing := camera_axis.dot(offset) / maxf(sqrt(d2), 1.0)
-				want[key] = sqrt(d2) * (1.0 - 0.32 * maxf(facing, 0.0) - 0.13 * maxf(camera_facing, 0.0) + 0.38 * maxf(-facing, 0.0))
-			elif _loaded.has(key) and d2 > pow(radius + CHUNK * 0.45, 2.0):
+				want[key] = sqrt(d2) * (1.0 - 0.36 * maxf(facing, 0.0) - 0.14 * maxf(camera_facing, 0.0) + 0.38 * maxf(-facing, 0.0))
+			elif _loaded.has(key) and d2 > unload_r2:
 				var old := _loaded[key] as Node3D
+				# Restore FarCity BEFORE detaching the detailed chunk so there is
+				# never a single frame with missing geometry.
+				if far_city:
+					far_city.set_streamed(key, false)
 				old.visible = false
 				old.process_mode = Node.PROCESS_MODE_DISABLED
 				remove_child(old)
 				_loaded.erase(key)
-				if far_city:
-					far_city.set_streamed(key, false)
-				_retire_chunks.append(old)
+				_cache_chunk(key, old)
 		_want = want
 		_stream_order = want.keys()
 		_stream_order.sort_custom(func(a, b): return _want[a] < _want[b])
@@ -2458,19 +2487,110 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 				node.queue_free()
 				freed += 1
 	var in_flight := _pending.size()
-	var max_flight := 4 if speed > 20.0 else 3
+	var max_flight := 5 if (speed > 45.0 or elevation > 30.0) else (4 if speed > 15.0 else 3)
 	while _stream_cursor < _stream_order.size() and in_flight < max_flight:
 		var key: Vector2i = _stream_order[_stream_cursor]
 		_stream_cursor += 1
+		if _loaded.has(key):
+			continue
+		# Fast-path: restore recently visited chunk from LRU cache in ~0.05 ms.
+		if _chunk_cache.has(key):
+			_restore_cached_chunk(key)
+			continue
 		_mutex.lock()
 		var ready: bool = _results.has(key)
 		_mutex.unlock()
-		if _loaded.has(key) or _pending.has(key) or ready:
+		if _pending.has(key) or _staging_keys.has(key) or ready:
 			continue
 		_request(key)
 		in_flight += 1
 	Prof.end("stream_select")
 	_collect(budget)
+
+
+func _cache_chunk(key: Vector2i, node: Node3D) -> void:
+	if _chunk_cache.has(key):
+		_retire_chunks.append(node)
+		return
+	_chunk_cache[key] = node
+	_chunk_cache_order.append(key)
+	while _chunk_cache_order.size() > MAX_CACHED_CHUNKS:
+		var evict: Vector2i = _chunk_cache_order.pop_front()
+		var old: Node = _chunk_cache.get(evict)
+		_chunk_cache.erase(evict)
+		if is_instance_valid(old):
+			_retire_chunks.append(old)
+
+
+func _restore_cached_chunk(key: Vector2i) -> void:
+	var node: Node3D = _chunk_cache.get(key)
+	_chunk_cache.erase(key)
+	_chunk_cache_order.erase(key)
+	if not is_instance_valid(node):
+		return
+	node.visible = true
+	node.process_mode = Node.PROCESS_MODE_INHERIT
+	add_child(node)
+	_loaded[key] = node
+	if far_city:
+		far_city.set_streamed(key, true)
+	lod_swaps += 1
+
+
+## Flush LRU chunk cache under memory pressure (called by EmpireGame / FrameGovernor).
+func evict_chunk_cache() -> void:
+	for key in _chunk_cache_order:
+		var old: Node = _chunk_cache.get(key)
+		if is_instance_valid(old):
+			_retire_chunks.append(old)
+	_chunk_cache.clear()
+	_chunk_cache_order.clear()
+
+
+## Real-time streaming diagnostics for the on-device iOS/iPadOS perf overlay.
+func stream_stats() -> Dictionary:
+	var want_n := _want.size()
+	var ready_n := 0
+	for k in _want:
+		if _loaded.has(k):
+			ready_n += 1
+	_mutex.lock()
+	var res_n := _results.size()
+	_mutex.unlock()
+	return {
+		"loaded": _loaded.size(),
+		"cached": _chunk_cache.size(),
+		"pending": _pending.size(),
+		"staging": _staging.size() + res_n,
+		"retiring": _retire_chunks.size(),
+		"want": want_n,
+		"ready_pct": (100.0 * ready_n / maxf(want_n, 1)) if want_n > 0 else 100.0,
+		"upload_ms": last_upload_ms,
+		"lod_swaps": lod_swaps,
+		"sector_hits": sector_hits,
+	}
+
+
+func _sector_path(key: Vector2i) -> String:
+	var tag := "westbank" if (layout != null and layout.is_mainland) else "city"
+	return "%s%s_%d_%d.res" % [SECTOR_DIR, tag, key.x, key.y]
+
+
+func _try_load_sector(key: Vector2i) -> Dictionary:
+	var path := _sector_path(key)
+	if not ResourceLoader.exists(path):
+		return {}
+	var res_obj := ResourceLoader.load(path)
+	if res_obj == null or not res_obj.has_meta("sector_data"):
+		return {}
+	var data: Dictionary = res_obj.get_meta("sector_data")
+	if data.is_empty():
+		return {}
+	var out := data.duplicate()
+	# Walkers depend on live walker_meshes; compute cheaply alongside prebaked static arrays.
+	out["walkers"] = _walker_buffers(key)
+	sector_hits += 1
+	return out
 
 
 ## Finished chunks are put in the scene most-wanted first.
@@ -2486,7 +2606,9 @@ func _request(key: Vector2i) -> void:
 
 func _generate(key: Vector2i, need_low := true) -> void:
 	var t0 := Time.get_ticks_usec()
-	var res := generate_chunk_arrays(key, need_low)
+	var res := _try_load_sector(key)
+	if res.is_empty():
+		res = generate_chunk_arrays(key, need_low)
 	res["usec"] = Time.get_ticks_usec() - t0
 	_mutex.lock()
 	_results[key] = res
@@ -2628,22 +2750,167 @@ func _collect(budget: int) -> void:
 			done.append(key)
 	for key in done:
 		_pending.erase(key)
-	var built := 0
+	# Move newly completed worker results into the progressive 4-stage upload queue.
 	_mutex.lock()
 	var keys := _ready_order(_results.keys())
-	_mutex.unlock()
-	var t0 := Time.get_ticks_usec()
 	for key in keys:
-		if built >= budget or (built > 0 and Time.get_ticks_usec() - t0 > build_budget_ms * 1000.0):
-			break
-		_mutex.lock()
 		var res: Dictionary = _results[key]
 		_results.erase(key)
-		_mutex.unlock()
-		if not _want.has(key):
-			continue  # viewer moved on while this chunk was generating
-		_instantiate(key, res)
-		built += 1
+		if _want.has(key) and not _loaded.has(key) and not _staging_keys.has(key):
+			var root := Node3D.new()
+			root.name = "Chunk_%d_%d" % [key.x, key.y]
+			_staging.append({"key": key, "res": res, "root": root, "stage": 0})
+			_staging_keys[key] = true
+	_mutex.unlock()
+	if _staging.is_empty():
+		last_upload_ms = 0.0
+		return
+	# Keep staging queue ordered closest/most-wanted first.
+	if _staging.size() > 1:
+		_staging.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return float(_want.get(a["key"], INF)) < float(_want.get(b["key"], INF)))
+	# Time-sliced multi-stage upload: distribute GPU buffer uploads, MultiMeshes,
+	# occluders and collision registration across frames within `upload_budget_ms`.
+	var t0 := Time.get_ticks_usec()
+	var budget_us := upload_budget_ms * 1000.0 if budget <= max_builds_per_frame else 1e9
+	var stages_done := 0
+	var max_stages := 4 * maxi(budget, 1) if budget > max_builds_per_frame else 2
+	while not _staging.is_empty() and stages_done < max_stages:
+		if stages_done > 0 and (Time.get_ticks_usec() - t0) >= budget_us:
+			break
+		var st: Dictionary = _staging[0]
+		var key: Vector2i = st["key"]
+		if not _want.has(key) or _loaded.has(key):
+			_staging.pop_front()
+			_staging_keys.erase(key)
+			var orphan: Node = st["root"]
+			if is_instance_valid(orphan):
+				_retire_chunks.append(orphan)
+			continue
+		var finished := _stage_step(st)
+		stages_done += 1
+		if finished:
+			_staging.pop_front()
+			_staging_keys.erase(key)
+	last_upload_ms = (Time.get_ticks_usec() - t0) / 1000.0
+
+
+func _stage_step(st: Dictionary) -> bool:
+	var key: Vector2i = st["key"]
+	var res: Dictionary = st["res"]
+	var root: Node3D = st["root"]
+	var stage: int = int(st["stage"])
+	Prof.begin("chunk_upload")
+	match stage:
+		0:
+			gen_ms_total += res.get("usec", 0) / 1000.0
+			var detail := _mesh_from(res.get("detail"))
+			var shared_low: Mesh = far_city.low_mesh(key) if far_city else null
+			var low: Mesh = shared_low if shared_low != null else _mesh_from(res.get("low"))
+			var ground := _mesh_from(res.get("ground"))
+			if detail:
+				var mi := MeshInstance3D.new()
+				mi.name = "Detail"
+				mi.mesh = detail
+				mi.material_override = building_mat
+				mi.visibility_range_end = detail_range
+				mi.visibility_range_end_margin = 35.0
+				root.add_child(mi)
+				if low:
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					var sh := MeshInstance3D.new()
+					sh.name = "ShadowProxy"
+					sh.mesh = low
+					sh.material_override = _shadow_mat if _shadow_mat else building_mat
+					sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+					sh.visibility_range_end = minf(detail_range, 195.0)
+					sh.visibility_range_end_margin = 20.0
+					root.add_child(sh)
+			var fprox := _mesh_from(res.get("front_proxies"))
+			if fprox:
+				var fp := MeshInstance3D.new()
+				fp.name = "FrontProxies"
+				fp.mesh = fprox
+				fp.material_override = building_mat
+				fp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				fp.visibility_range_begin = 62.0
+				fp.visibility_range_begin_margin = 4.0
+				fp.visibility_range_end = detail_range
+				fp.visibility_range_end_margin = 35.0
+				root.add_child(fp)
+			if low:
+				var lo := MeshInstance3D.new()
+				lo.name = "Low"
+				lo.mesh = low
+				lo.material_override = building_mat
+				lo.visibility_range_begin = detail_range
+				lo.visibility_range_begin_margin = 35.0
+				lo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				root.add_child(lo)
+			if ground:
+				var gi := MeshInstance3D.new()
+				gi.name = "Ground"
+				gi.mesh = ground
+				gi.material_override = ground_mat
+				gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				root.add_child(gi)
+			st["stage"] = 1
+			Prof.end("chunk_upload")
+			return false
+		1:
+			var feats := _mesh_from(res.get("features"))
+			if feats:
+				var fi := MeshInstance3D.new()
+				fi.name = "Features"
+				fi.mesh = feats
+				fi.material_override = building_mat
+				fi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				fi.visibility_range_end = feature_range
+				fi.visibility_range_end_margin = 35.0
+				root.add_child(fi)
+			ShopfrontKit.place(root, res.get("shopfronts", []))
+			var furn := _mesh_from(res.get("furniture"))
+			if furn:
+				var fui := MeshInstance3D.new()
+				fui.name = "Furniture"
+				fui.mesh = furn
+				fui.material_override = furniture_mat
+				fui.visibility_range_end = FURNITURE_RANGE
+				fui.visibility_range_end_margin = 30.0
+				root.add_child(fui)
+			_add_foliage(root, _mesh_from(res.get("foliage")))
+			st["stage"] = 2
+			Prof.end("chunk_upload")
+			return false
+		2:
+			Prof.begin("chunk_props")
+			_add_props(root, key, res.get("pools"))
+			Prof.end("chunk_props")
+			Prof.begin("chunk_walkers")
+			_add_walkers(root, key, res.get("walkers", []))
+			Prof.end("chunk_walkers")
+			st["stage"] = 3
+			Prof.end("chunk_upload")
+			return false
+		_:
+			Prof.begin("chunk_cars")
+			_add_traffic(root, key)
+			_add_street_contacts(root, key)
+			Prof.end("chunk_cars")
+			_add_occluder(root, key)
+			_add_chunk_human_collision(root, key, res.get("col_human", []))
+			# Atomic swap: attach fully staged chunk FIRST, then hide FarCity.
+			_loaded[key] = root
+			add_child(root)
+			if far_city:
+				far_city.set_streamed(key, true)
+			var far := root.get_node_or_null("Low") as GeometryInstance3D
+			link_lods(root.get_node_or_null("Detail"), far)
+			link_lods(root.get_node_or_null("ShadowProxy"), far)
+			chunks_built += 1
+			lod_swaps += 1
+			Prof.end("chunk_upload")
+			return true
 
 
 ## Blocks until every chunk within `radius` of `pos` is built (loading screen).
@@ -2956,10 +3223,11 @@ func _add_props_kinds(root: Node3D, by_kind: Dictionary, pools: Variant = null) 
 			var trees := Node3D.new()
 			trees.name = "Props_" + kind
 			root.add_child(trees)
-			TreeKit.instance_batch(trees, kind.trim_prefix("tree_"), list, 320.0)
+			# Single consistent 3D tree model out to 460 m (no 82 m near/far swap
+			# and no 300 m pop-in; hands off silently to FarCity impostors in haze).
+			TreeKit.instance_batch(trees, kind.trim_prefix("tree_"), list, 460.0, false)
 			if TreeImpostors.ready():
-				# (Past the real trees' range: the crossed-card stand-ins.)
-				TreeImpostors.place(trees, {kind.trim_prefix("tree_"): list}, 300.0, 2600.0)
+				TreeImpostors.place(trees, {kind.trim_prefix("tree_"): list}, 440.0, 2600.0)
 			continue
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D

@@ -346,6 +346,14 @@ func _ready() -> void:
 	gov.cpu_pressure_changed.connect(_on_cpu_pressure)
 	gov.memory_pressure.connect(_on_memory_pressure)
 	add_child(gov)
+	if args.has("perf-hud"):
+		Settings.show_perf = true
+	var perf_hud := PerfOverlay.new()
+	perf_hud.game = self
+	if ui:
+		ui.add_child(perf_hud)
+	else:
+		add_child(perf_hud)
 	# Hitting things like NEVER STOP: street furniture flies, cars are cars.
 	wrecks = Wrecks.new()
 	wrecks.name = "Wrecks"
@@ -4599,14 +4607,20 @@ func _on_cpu_pressure(tier: int) -> void:
 	if world:
 		world.max_builds_per_frame = 2 if tier <= 0 else 1
 		world.build_budget_ms = 4.0 if tier <= 0 else (2.5 if tier == 1 else 1.8)
+		world.upload_budget_ms = (2.2 if OS.has_feature("mobile") else 3.0) if tier <= 0 else (1.5 if tier == 1 else 1.0)
 		if world.mainland:
 			world.mainland.max_builds_per_frame = world.max_builds_per_frame
 			world.mainland.build_budget_ms = world.build_budget_ms
+			world.mainland.upload_budget_ms = world.upload_budget_ms
 
 
 func _on_memory_pressure(_used_mb: float, _budget_mb: float) -> void:
 	_trim_unused_caches()
 	SkyportKit.clear_cache()
+	if world:
+		world.evict_chunk_cache()
+		if world.mainland:
+			world.mainland.evict_chunk_cache()
 
 
 func _trim_unused_caches() -> void:

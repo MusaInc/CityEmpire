@@ -24,9 +24,9 @@ extends Node3D
 ## (project.godot: 256 px, 8 slots), and only when recaptured – never every
 ## frame. Off on Low (the shaders' fake reflections carry it, refl_probe = 0).
 
-const STREET_STEP := 72.0
-const CITY_STEP := 280.0
-const LIGHT_EVERY := 60.0
+const STREET_STEP := 120.0
+const CITY_STEP := 320.0
+const LIGHT_EVERY := 75.0
 const STREET_SIZE := Vector3(180.0, 90.0, 180.0)
 const CITY_SIZE := Vector3(900.0, 320.0, 900.0)
 const CAPTURE_FRAMES := 9     # six faces + filtering, with a margin

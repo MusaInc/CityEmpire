@@ -20,7 +20,7 @@ extends RefCounted
 ## shader's painted shopfronts carry on, on the same grid.
 
 const BAY := 6.0
-const RANGE := 135.0
+const RANGE := 210.0
 const PROP_RANGE := 70.0
 const CELL := 200.0
 const GLASS_Z := 0.28        # the shop windows' line, out from the wall
@@ -177,7 +177,7 @@ static func place(root: Node3D, list: Array) -> void:
 		mi.multimesh = mm
 		var prop := kind in ["aboard", "planter"]
 		mi.visibility_range_end = PROP_RANGE if prop else RANGE
-		mi.visibility_range_end_margin = 10.0
+		mi.visibility_range_end_margin = 25.0
 		# Flush against building shells already shadowed by ShadowProxy.
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(mi)

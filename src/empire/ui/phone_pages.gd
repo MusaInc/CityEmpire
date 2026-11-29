@@ -282,6 +282,10 @@ static func settings(ph: Phone, body: VBoxContainer) -> void:
 	], "Game"))
 	v.add_child(G.group([
 		G.row("Graphics, look & sound", "Quality, visual look, lens, appearance, volume", "", "game", G.LABEL2, func(): ui._settings_panel()),
+		G.row("Performance overlay", "On · live FPS, Metal GPU, streaming & export" if Settings.show_perf else "Off · live FPS, streaming & stall diagnostics", "", "goals", G.GREEN if Settings.show_perf else G.LABEL2, func():
+			Settings.show_perf = not Settings.show_perf
+			Settings.save()
+			ph.refresh()),
 	], "Display"))
 	var rows: Array = []
 	if OS.is_debug_build():
