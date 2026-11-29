@@ -17,7 +17,7 @@ const EXTENT := Rect2(-5600.0, -4600.0, 9800.0, 9200.0)
 const CELL := 45.0
 ## Trees on the foothills facing the city (instanced cones), so the hills'
 ## outline and slopes read as land, not a smooth sheet.
-const TREES := 5200
+const TREES := 3200
 const TREE_REACH := 4400.0          # m from the bay centre
 const SEA_Y := -1.6
 
@@ -218,7 +218,7 @@ func _trees() -> void:
 		# A clump of 3-6 round this spot.
 		for k in rng.randi_range(3, 6):
 			var q := Vector2(x, z) + Vector2(rng.randf_range(-22.0, 22.0), rng.randf_range(-22.0, 22.0))
-			var s := rng.randf_range(0.75, 1.45) * lerpf(1.0, 0.7, smoothstep(250.0, 500.0, h))
+			var s := rng.randf_range(0.50, 0.90) * lerpf(1.0, 0.7, smoothstep(250.0, 500.0, h))
 			xfs.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * rng.randf_range(0.85, 1.25), s)),
 				Vector3(q.x, height_at(q.x, q.y) - 1.0, q.y)))
 	var mm := MultiMesh.new()
@@ -228,17 +228,15 @@ func _trees() -> void:
 	mm.instance_count = xfs.size()
 	for i in xfs.size():
 		mm.set_instance_transform(i, xfs[i])
-		var g := rng.randf_range(0.75, 1.15)
-		mm.set_instance_color(i, Color(0.13 * g, 0.21 * g, 0.12 * g))
+		var g := rng.randf_range(0.85, 1.0)
+		mm.set_instance_color(i, Color(g, g, g))
 	var mi := MultiMeshInstance3D.new()
 	mi.name = "Trees"
 	mi.multimesh = mm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.95
-	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://src/world/shaders/hinterland.gdshader")
+	mat.set_shader_parameter("backdrop_trees", true)
 	mi.material_override = mat
 	add_child(mi)
 
@@ -263,6 +261,6 @@ static func _tree_mesh() -> ArrayMesh:
 			# (Lighter toward the tip: sunlit crowns, shaded skirts.)
 			for v: Vector3 in [p0, tip, p1]:
 				st.set_normal((n + Vector3.UP * 0.3).normalized())
-				st.set_color(Color.WHITE * lerpf(0.75, 1.25, v.y / 18.0))
+				st.set_color(Color.WHITE * lerpf(0.90, 1.0, v.y / 18.0))
 				st.add_vertex(v)
 	return st.commit()

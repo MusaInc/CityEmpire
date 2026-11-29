@@ -9,6 +9,7 @@ global uniform float night;
 global uniform vec3 sky_horizon;
 global uniform vec3 sky_top;
 global uniform float wetness;
+uniform bool backdrop_trees = false;
 
 varying vec3 v_world;
 varying vec3 v_wn;
@@ -37,10 +38,10 @@ void fragment() {
 	float n = fbm(p * 0.006);
 	float n2 = fbm(p * 0.03);
 	vec3 sand = vec3(0.68, 0.61, 0.47);
-	vec3 meadow = mix(vec3(0.24, 0.34, 0.14), vec3(0.36, 0.42, 0.19), n2);
-	vec3 forest = mix(vec3(0.08, 0.14, 0.08), vec3(0.14, 0.21, 0.11), n2);
+	vec3 meadow = mix(vec3(0.26, 0.34, 0.20), vec3(0.36, 0.42, 0.27), n2);
+	vec3 forest = mix(vec3(0.16, 0.23, 0.16), vec3(0.23, 0.29, 0.20), n2);
 	vec3 rock = mix(vec3(0.29, 0.28, 0.27), vec3(0.45, 0.41, 0.36), n2 * 0.7 + vnoise(p * 0.0025) * 0.3);
-	vec3 snow = vec3(0.90, 0.92, 0.96);
+	vec3 snow = vec3(0.72, 0.77, 0.82);
 	// Forest on the middle slopes, patchy; meadow lower and on flats.
 	float forest_k = smoothstep(0.28, 0.52, n + 0.3 * smoothstep(20.0, 200.0, y)) * (1.0 - smoothstep(380.0, 560.0, y + n * 120.0));
 	vec3 c = mix(meadow, forest, forest_k);
@@ -55,8 +56,8 @@ void fragment() {
 	// lying in gullies and on gentle ledges, never on the steep faces – so
 	// the summits are patched white instead of a crust along the skyline.
 	float north_face = clamp(-v_wn.z, -1.0, 1.0);
-	float line = 820.0 - 120.0 * north_face + n * 150.0 - n2 * 60.0;
-	float snowy = smoothstep(line, line + 90.0, y) * (1.0 - smoothstep(0.42, 0.62, slope + n2 * 0.1));
+	float line = 920.0 - 120.0 * north_face + n * 150.0 - n2 * 60.0;
+	float snowy = smoothstep(line, line + 170.0, y) * (1.0 - smoothstep(0.42, 0.62, slope + n2 * 0.1));
 	c = mix(c, snow, snowy);
 	// Wet sand darkens at the waterline.
 	c *= 1.0 - 0.25 * (1.0 - smoothstep(-1.0, 2.5, y));
@@ -64,7 +65,7 @@ void fragment() {
 	// clumps, rock strata, and small-scale relief in the normal so light
 	// rakes across the slopes instead of shading one smooth sheet.
 	float canopy = vnoise(p * 0.11) * 0.6 + vnoise(p * 0.31) * 0.4;
-	c *= mix(1.0, 0.72 + 0.5 * canopy, forest_k * (1.0 - clamp(rocky, 0.0, 1.0)));
+	c *= mix(1.0, 0.90 + 0.20 * canopy, forest_k * (1.0 - clamp(rocky, 0.0, 1.0)));
 	c *= mix(1.0, 0.85 + 0.25 * vnoise(vec2(p.x * 0.004, y * 0.25)), clamp(rocky, 0.0, 1.0) * (1.0 - snowy));
 	float e = 3.0;
 	float s0 = fbm(p * 0.045);
@@ -72,8 +73,15 @@ void fragment() {
 	float gz = fbm((p + vec2(0.0, e)) * 0.045) - s0;
 	float dist = length(v_world - CAMERA_POSITION_WORLD);
 	// (Far off the fine relief only shimmers: fade it.)
-	float amp = 6.0 * (0.4 + 0.6 * clamp(rocky + forest_k * 0.6, 0.0, 1.0)) * (1.0 - 0.85 * smoothstep(1200.0, 3500.0, dist));
-	vec3 wn = normalize(v_wn - vec3(gx, 0.0, gz) * amp);
+	float amp = 6.0 * (0.4 + 0.6 * clamp(rocky + forest_k * 0.6, 0.0, 1.0)) * (1.0 - 0.95 * smoothstep(1000.0, 3000.0, dist));
+	vec3 wn = backdrop_trees
+                ? normalize(mix(v_wn, vec3(0.0, 1.0, 0.0), 0.65))
+                : normalize(v_wn - vec3(gx, 0.0, gz) * amp);
+        if (backdrop_trees) {
+                c = mix(meadow, forest, 0.82);
+                c *= mix(0.91, 1.05, clamp(COLOR.r, 0.0, 1.0));
+                snowy = 0.0;
+        }
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	// Aerial perspective on top of the scene fog: distant ranges lose
 	// contrast and go blue-grey toward the horizon colour.
@@ -81,14 +89,21 @@ void fragment() {
 	// thickens with distance: colour and contrast drain into a pale blue-grey
 	// sky tone – most at the valley floors, a little less on high summits –
 	// and it stays at night, so the ranges sit back behind the city.)
-	float haze = (1.0 - exp(-dist / 4200.0)) * 0.8 * mix(1.0, 0.82, smoothstep(250.0, 1100.0, y));
+	float peak_haze = smoothstep(350.0, 1050.0, y);
+        float distance_haze = (1.0 - exp(-dist / 4000.0)) * 0.82;
+        float haze = clamp(distance_haze + peak_haze * 0.26
+                * smoothstep(900.0, 2200.0, dist), 0.0, 0.86);
 	float lum = dot(c, vec3(0.3, 0.59, 0.11));
-	c = mix(c, vec3(lum), haze * 0.65);
-	vec3 air = mix(sky_horizon, mix(sky_horizon, sky_top, 0.3), 0.5) * mix(1.0, 0.6, night);
+	c = mix(c, vec3(lum), haze * 0.85);
+	float view_elevation = clamp((y - CAMERA_POSITION_WORLD.y)
+                / max(dist, 1.0), 0.0, 1.0);
+        vec3 air = mix(sky_horizon, sky_top,
+                0.15 + 0.20 * smoothstep(0.04, 0.42, view_elevation))
+                * mix(1.0, 0.6, night);
 	vec3 emit = air * haze * 0.95;
 	// Subtle distant foothill town & coastal settlement light clusters at night
 	// along low gentle slopes so the bay horseshoe feels alive after dark.
-	if (night > 0.15 && y > 3.5 && y < 225.0 && slope < 0.38) {
+	if (!backdrop_trees && night > 0.15 && y > 3.5 && y < 225.0 && slope < 0.38) {
 		float elev_band = smoothstep(3.5, 16.0, y) * (1.0 - smoothstep(130.0, 225.0, y));
 		float gentle = 1.0 - smoothstep(0.16, 0.38, slope);
 		float cluster = smoothstep(0.56, 0.80, vnoise(p * 0.0019 + 11.4));
