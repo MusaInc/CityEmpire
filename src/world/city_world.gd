@@ -89,6 +89,7 @@ const CAR_COLORS := [Color(0.85, 0.85, 0.83), Color(0.1, 0.1, 0.11), Color(0.62,
 
 var layout: CityLayout
 var street_interiors_enabled := false
+var _standard_layout := false
 var street_units: Array = []
 var viewer: Node3D
 ## Streams round this instead of the viewer while set (VehicleGarage).
@@ -102,6 +103,7 @@ var feature_range := 280.0
 ## distributed across frames without driving stutters.
 var upload_budget_ms := 2.2 if OS.has_feature("mobile") else 3.0
 const MAX_CACHED_CHUNKS := 8
+const SECTOR_FORMAT := 3
 const SECTOR_DIR := "res://assets/world/sectors/"
 ## The streamed chunk grid: its ground is drawn per chunk; beyond it, the
 ## outskirts draw (and collide) a coarser ground.
@@ -114,7 +116,6 @@ var max_builds_per_frame := 2
 ## Main-thread time a frame may spend putting finished chunks into the scene
 ## (one is always allowed): at speed the next chunk waits a frame instead of
 ## two big ones landing together as a hitch.
-var build_budget_ms := 4.0
 var _last_pos := Vector3.INF
 var _vel := Vector3.ZERO     # the viewer's smoothed velocity (m/s), for prefetching
 
@@ -156,6 +157,7 @@ var _glow_nodes: Array = []
 ## Knocked down / driven off this session (Destructibles, Wrecks): item key ->
 ## true. Filtered out of what chunks draw and collide with.
 var broken := {}
+var _prop_lock := Mutex.new()
 var _shape_by_key := {}   # item key -> CollisionShape3D (props, furniture, parked cars)
 var _glow_on := false
 ## Lamp head (the LED panel) in the streetlight model's frame (ws_street.py).
@@ -230,13 +232,14 @@ func _build() -> void:
 	var t0 := Time.get_ticks_msec()
 	var tree := get_tree()
 	if layout == null:
+		_standard_layout = true
 		# (Node-free and deterministic: on a worker thread at launch, the same
 		# city as built in line – tests/test_load_async.gd.)
 		StartupTrace.mark("layout generation started")
 		layout = (await LoadPacer.run(tree, func(): return CityLayout.new().generate())) as CityLayout
 		StartupTrace.mark("layout generation complete")
 		await LoadPacer.step(tree, 0.2)
-	if street_interiors_enabled:
+	if street_interiors_enabled and not secondary:
 		street_units = layout.premises.cover_streets(layout)
 		if layout.mainland:
 			street_units.append_array(layout.mainland.premises.cover_streets(layout.mainland))
@@ -393,6 +396,8 @@ func _build() -> void:
 	mainland = CityWorld.new()
 	mainland.name = "Mainland"
 	mainland.secondary = true
+	mainland._standard_layout = _standard_layout
+	mainland.street_interiors_enabled = street_interiors_enabled
 	mainland.shared_assets_from = self
 	mainland.texture_terrain = layout.terrain
 	# (The island's layout made Westbank's already: the railway crosses to it.)
@@ -466,6 +471,9 @@ func _on_settings_changed() -> void:
 	if settings == null:
 		return
 	var p: Dictionary = settings.preset()
+	if view_distance != p["view_distance"] or prop_density != p["props"]:
+		evict_chunk_cache()
+		_stream_pos = Vector2.INF
 	view_distance = p["view_distance"]
 	prop_density = p["props"]
 	detail_range = minf(380.0, view_distance * 0.45)
@@ -1991,7 +1999,10 @@ static func item_key(p: Vector3) -> Vector3i:
 ## Something knocked down or driven off: gone from drawing and collision.
 func break_item(p: Vector3) -> void:
 	var k := item_key(p)
+	_prop_lock.lock()
 	broken[k] = true
+	_prop_lock.unlock()
+	_invalidate_cached_props(p)
 	var entry = _shape_by_key.get(k)
 	if entry is Array and entry.size() == 2 and is_instance_valid(entry[0]):
 		(entry[0] as StaticBody3D).call_deferred("shape_owner_set_disabled", int(entry[1]), true)
@@ -2000,10 +2011,29 @@ func break_item(p: Vector3) -> void:
 ## Puts a driven-off parked car back (a near miss that never touched it).
 func unbreak_item(p: Vector3) -> void:
 	var k := item_key(p)
+	_prop_lock.lock()
 	broken.erase(k)
+	_prop_lock.unlock()
+	_invalidate_cached_props(p)
 	var entry = _shape_by_key.get(k)
 	if entry is Array and entry.size() == 2 and is_instance_valid(entry[0]):
 		(entry[0] as StaticBody3D).call_deferred("shape_owner_set_disabled", int(entry[1]), false)
+
+
+func _invalidate_cached_props(p: Vector3) -> void:
+	var key := CityLayout.chunk_of(Vector2(p.x, p.z))
+	var cached: Node = _chunk_cache.get(key)
+	if is_instance_valid(cached):
+		_chunk_cache.erase(key)
+		_chunk_cache_order.erase(key)
+		_retire_chunks.append(cached)
+
+
+func _broken_snapshot() -> Dictionary:
+	_prop_lock.lock()
+	var items := broken.duplicate()
+	_prop_lock.unlock()
+	return items
 
 
 ## Rebuilds a loaded chunk's props and furniture (after something broke).
@@ -2399,7 +2429,7 @@ func _process(dt: float) -> void:
 	update_streaming(p)
 
 
-## Request/instantiate/free chunks around `pos`. `budget` caps instantiations.
+## Request, stage and retire chunks around `pos`. `budget` caps live upload stages.
 func update_streaming(pos: Vector3, budget := -1) -> void:
 	if budget < 0:
 		budget = max_builds_per_frame
@@ -2509,7 +2539,7 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 
 
 func _cache_chunk(key: Vector2i, node: Node3D) -> void:
-	if _chunk_cache.has(key):
+	if _chunk_cache.has(key) or _refreshing.has(key):
 		_retire_chunks.append(node)
 		return
 	_chunk_cache[key] = node
@@ -2577,20 +2607,18 @@ func _sector_path(key: Vector2i) -> String:
 
 
 func _try_load_sector(key: Vector2i) -> Dictionary:
+	if not _standard_layout or not street_interiors_enabled or not SkyportIsland.enabled or not Landforms.enabled:
+		return {}
 	var path := _sector_path(key)
 	if not ResourceLoader.exists(path):
 		return {}
-	var res_obj := ResourceLoader.load(path)
-	if res_obj == null or not res_obj.has_meta("sector_data"):
+	var res_obj := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if res_obj == null or int(res_obj.get_meta("sector_format", 0)) != SECTOR_FORMAT:
 		return {}
 	var data: Dictionary = res_obj.get_meta("sector_data")
 	if data.is_empty():
 		return {}
-	var out := data.duplicate()
-	# Walkers depend on live walker_meshes; compute cheaply alongside prebaked static arrays.
-	out["walkers"] = _walker_buffers(key)
-	sector_hits += 1
-	return out
+	return data
 
 
 ## Finished chunks are put in the scene most-wanted first.
@@ -2605,54 +2633,74 @@ func _request(key: Vector2i) -> void:
 
 
 func _generate(key: Vector2i, need_low := true) -> void:
-	var t0 := Time.get_ticks_usec()
-	var res := _try_load_sector(key)
-	if res.is_empty():
-		res = generate_chunk_arrays(key, need_low)
-	res["usec"] = Time.get_ticks_usec() - t0
+	var res := _prepare_chunk(key, need_low)
 	_mutex.lock()
 	_results[key] = res
 	_mutex.unlock()
 
 
-## Pure data: mesh arrays for one chunk. Safe to call from worker threads.
-func generate_chunk_arrays(key: Vector2i, need_low := true) -> Dictionary:
+## Return static geometry from disk where available and rebuild state-dependent
+## arrays against the current preset and destroyed props.
+func _prepare_chunk(key: Vector2i, need_low: bool) -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var res := _try_load_sector(key)
+	var baked := not res.is_empty()
+	if not baked:
+		res = generate_sector_arrays(key)
+	if need_low:
+		res["low"] = _low_arrays(key)
+	res["furniture"] = _furniture_arrays(key)
+	res["foliage"] = _foliage_arrays(key)
+	res["pools"] = _pool_arrays(key)
+	res["walkers"] = _walker_buffers(key)
+	res["usec"] = Time.get_ticks_usec() - t0
+	res["baked"] = baked
+	return res
+
+
+## Procedural fallback and offline bake share the same static mesh builder.
+func generate_sector_arrays(key: Vector2i) -> Dictionary:
 	var rect := Rect2(Vector2(key) * CHUNK, Vector2(CHUNK, CHUNK))
 	var detail := BuildingMesher.new()
-	var front_proxies := BuildingMesher.new()
-	detail.proxy_target = front_proxies
-	var low := BuildingMesher.new() if need_low else null
 	var feats := BuildingMesher.new()
 	var col_human: Array = []
 	for b in _by_chunk.get(key, []):
 		detail.add_building(b, true)
-		if low != null:
-			low.add_building(b, false)
 		if b["kind"] == "normal":
 			var bf := BuildingMesher.features(b)
 			feats.add_features(b)
 			if not (bf["col_human"] as Array).is_empty():
 				col_human.append([CityLayout.bxf(b), bf["col_human"]])
 			detail.add_skyline(b)
-			if low != null:
-				low.add_skyline(b)
 	var gm := BuildingMesher.new()
 	gm.add_ground(layout, rect)
-	var furn: Variant = _furniture_arrays(key)
 	return {
 		"detail": null if detail.is_empty() else detail.arrays(),
-		"front_proxies": null if front_proxies.is_empty() else front_proxies.arrays(),
-		"low": null if (low == null or low.is_empty()) else low.arrays(),
 		"features": null if feats.is_empty() else feats.arrays(),
 		"col_human": col_human,
 		"ground": null if gm.is_empty() else gm.arrays(),
-		"furniture": furn,
-		"foliage": _foliage_arrays(key),
-		"pools": _pool_arrays(key),
-		"walkers": _walker_buffers(key),
-		# Real 3D shopfronts on the decorative ground floors (ShopfrontKit).
 		"shopfronts": ShopfrontKit.bays_for(_by_chunk.get(key, []), layout),
 	}
+
+
+func _low_arrays(key: Vector2i) -> Variant:
+	var low := BuildingMesher.new()
+	for b in _by_chunk.get(key, []):
+		low.add_building(b, false)
+		if b["kind"] == "normal":
+			low.add_skyline(b)
+	return null if low.is_empty() else low.arrays()
+
+
+## Used by map audit tools to generate a complete chunk without reading a bake.
+func generate_chunk_arrays(key: Vector2i) -> Dictionary:
+	var res := generate_sector_arrays(key)
+	res["low"] = _low_arrays(key)
+	res["furniture"] = _furniture_arrays(key)
+	res["foliage"] = _foliage_arrays(key)
+	res["pools"] = _pool_arrays(key)
+	res["walkers"] = _walker_buffers(key)
+	return res
 
 
 ## Street-lamp pools for a chunk, draped over the real ground (worker
@@ -2762,7 +2810,7 @@ func _collect(budget: int) -> void:
 			_staging.append({"key": key, "res": res, "root": root, "stage": 0})
 			_staging_keys[key] = true
 	_mutex.unlock()
-	if _staging.is_empty():
+	if budget == 0 or _staging.is_empty():
 		last_upload_ms = 0.0
 		return
 	# Keep staging queue ordered closest/most-wanted first.
@@ -2774,7 +2822,7 @@ func _collect(budget: int) -> void:
 	var t0 := Time.get_ticks_usec()
 	var budget_us := upload_budget_ms * 1000.0 if budget <= max_builds_per_frame else 1e9
 	var stages_done := 0
-	var max_stages := 4 * maxi(budget, 1) if budget > max_builds_per_frame else 2
+	var max_stages := 4 * budget if budget > max_builds_per_frame else budget
 	while not _staging.is_empty() and stages_done < max_stages:
 		if stages_done > 0 and (Time.get_ticks_usec() - t0) >= budget_us:
 			break
@@ -2804,6 +2852,8 @@ func _stage_step(st: Dictionary) -> bool:
 	match stage:
 		0:
 			gen_ms_total += res.get("usec", 0) / 1000.0
+			if res.get("baked", false):
+				sector_hits += 1
 			var detail := _mesh_from(res.get("detail"))
 			var shared_low: Mesh = far_city.low_mesh(key) if far_city else null
 			var low: Mesh = shared_low if shared_low != null else _mesh_from(res.get("low"))
@@ -2823,21 +2873,9 @@ func _stage_step(st: Dictionary) -> bool:
 					sh.mesh = low
 					sh.material_override = _shadow_mat if _shadow_mat else building_mat
 					sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-					sh.visibility_range_end = minf(detail_range, 195.0)
-					sh.visibility_range_end_margin = 20.0
+					sh.visibility_range_end = detail_range
+					sh.visibility_range_end_margin = 30.0
 					root.add_child(sh)
-			var fprox := _mesh_from(res.get("front_proxies"))
-			if fprox:
-				var fp := MeshInstance3D.new()
-				fp.name = "FrontProxies"
-				fp.mesh = fprox
-				fp.material_override = building_mat
-				fp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				fp.visibility_range_begin = 62.0
-				fp.visibility_range_begin_margin = 4.0
-				fp.visibility_range_end = detail_range
-				fp.visibility_range_end_margin = 35.0
-				root.add_child(fp)
 			if low:
 				var lo := MeshInstance3D.new()
 				lo.name = "Low"
@@ -2931,8 +2969,21 @@ func build_all_near(pos: Vector3, radius: float) -> void:
 	# runs on workers when streaming): build them all at once across the cores
 	# – one after another this was ~1 s of a teleport / Continue / New game on
 	# the VPS. Chunks streaming already have a task in flight: reuse it.
-	var fresh: Array = []
-	for key in keys:
+	var fresh: Array[Vector2i] = []
+	for key: Vector2i in keys:
+		if _chunk_cache.has(key):
+			_restore_cached_chunk(key)
+			continue
+		if _staging_keys.has(key):
+			for i in _staging.size():
+				var staged := _staging[i]
+				if staged["key"] == key:
+					_staging.remove_at(i)
+					_staging_keys.erase(key)
+					while not _stage_step(staged):
+						pass
+					break
+			continue
 		if _pending.has(key):
 			WorkerThreadPool.wait_for_task_completion(_pending[key])
 			_pending.erase(key)
@@ -2941,24 +2992,22 @@ func build_all_near(pos: Vector3, radius: float) -> void:
 	var out: Array = []
 	out.resize(fresh.size())
 	if not fresh.is_empty():
+		var missing_low := {}
+		for key in fresh:
+			missing_low[key] = far_city == null or far_city.low_mesh(key) == null
 		var gid := WorkerThreadPool.add_group_task(func(i: int) -> void:
-			var t0 := Time.get_ticks_usec()
-			var res := generate_chunk_arrays(fresh[i])
-			res["usec"] = Time.get_ticks_usec() - t0
-			out[i] = res, fresh.size(), -1, true, "chunks near")
+			var key := fresh[i]
+			out[i] = _prepare_chunk(key, missing_low[key]), fresh.size(), -1, true, "chunks near")
 		WorkerThreadPool.wait_for_group_task_completion(gid)
-	_mutex.lock()
-	var done := {}
-	for key in keys:
-		if _results.has(key):
-			done[key] = _results[key]
-			_results.erase(key)
-	_mutex.unlock()
 	for i in fresh.size():
-		done[fresh[i]] = out[i]
+		_instantiate(fresh[i], out[i])
 	for key in keys:
-		if done.has(key):
-			_instantiate(key, done[key])
+		_mutex.lock()
+		var res: Dictionary = _results.get(key, {})
+		_results.erase(key)
+		_mutex.unlock()
+		if not res.is_empty() and not _loaded.has(key):
+			_instantiate(key, res)
 
 
 func _mesh_from(arrays) -> ArrayMesh:
@@ -2972,107 +3021,11 @@ func _mesh_from(arrays) -> ArrayMesh:
 func _instantiate(key: Vector2i, res: Dictionary) -> void:
 	if _loaded.has(key):
 		return
-	Prof.begin("chunk_upload")
-	gen_ms_total += res.get("usec", 0) / 1000.0
 	var root := Node3D.new()
 	root.name = "Chunk_%d_%d" % [key.x, key.y]
-	var detail := _mesh_from(res.get("detail"))
-	var shared_low: Mesh = far_city.low_mesh(key) if far_city else null
-	var low: Mesh = shared_low if shared_low != null else _mesh_from(res.get("low"))
-	var ground := _mesh_from(res.get("ground"))
-	if detail:
-		var mi := MeshInstance3D.new()
-		mi.name = "Detail"
-		mi.mesh = detail
-		mi.material_override = building_mat
-		mi.visibility_range_end = detail_range
-		mi.visibility_range_end_margin = 30.0
-		root.add_child(mi)
-		if low:
-			# Shadows come from the plain massing (walls + roofs, ~1/6 of the
-			# triangles): ledges, parapets and awnings don't need to be drawn
-			# twice more into the shadow splits.
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var sh := MeshInstance3D.new()
-			sh.name = "ShadowProxy"
-			sh.mesh = low
-			sh.material_override = _shadow_mat if _shadow_mat else building_mat
-			sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-			# Sun directional shadow max distance is at most 180 m; avoid submitting
-			# distant ShadowProxy chunks to the shadow pass.
-			sh.visibility_range_end = minf(detail_range, 195.0)
-			sh.visibility_range_end_margin = 20.0
-			root.add_child(sh)
-	var fprox := _mesh_from(res.get("front_proxies"))
-	if fprox:
-		var fp := MeshInstance3D.new()
-		fp.name = "FrontProxies"
-		fp.mesh = fprox
-		fp.material_override = building_mat
-		fp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		fp.visibility_range_begin = 62.0
-		fp.visibility_range_begin_margin = 4.0
-		fp.visibility_range_end = detail_range
-		fp.visibility_range_end_margin = 30.0
-		root.add_child(fp)
-	var feats := _mesh_from(res.get("features"))
-	if feats:
-		var fi := MeshInstance3D.new()
-		fi.name = "Features"
-		fi.mesh = feats
-		fi.material_override = building_mat
-		fi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		fi.visibility_range_end = feature_range
-		fi.visibility_range_end_margin = 20.0
-		root.add_child(fi)
-	if low:
-		var lo := MeshInstance3D.new()
-		lo.name = "Low"
-		lo.mesh = low
-		lo.material_override = building_mat
-		lo.visibility_range_begin = detail_range
-		lo.visibility_range_begin_margin = 30.0
-		lo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(lo)
-	if ground:
-		var gi := MeshInstance3D.new()
-		gi.name = "Ground"
-		gi.mesh = ground
-		gi.material_override = ground_mat
-		gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(gi)
-	ShopfrontKit.place(root, res.get("shopfronts", []))
-	var furn := _mesh_from(res.get("furniture"))
-	if furn:
-		var fi := MeshInstance3D.new()
-		fi.name = "Furniture"
-		fi.mesh = furn
-		fi.material_override = furniture_mat
-		fi.visibility_range_end = FURNITURE_RANGE
-		fi.visibility_range_end_margin = 20.0
-		root.add_child(fi)
-	_add_foliage(root, _mesh_from(res.get("foliage")))
-	Prof.begin("chunk_props")
-	_add_props(root, key, res.get("pools"))
-	Prof.end("chunk_props")
-	Prof.begin("chunk_cars")
-	_add_traffic(root, key)
-	_add_street_contacts(root, key)
-	Prof.end("chunk_cars")
-	Prof.begin("chunk_walkers")
-	_add_walkers(root, key, res.get("walkers", []))
-	Prof.end("chunk_walkers")
-	_add_occluder(root, key)
-	_add_chunk_human_collision(root, key, res.get("col_human", []))
-	_loaded[key] = root
-	if far_city:
-		far_city.set_streamed(key, true)
-	add_child(root)
-	var far := root.get_node_or_null("Low") as GeometryInstance3D
-	link_lods(root.get_node_or_null("Detail"), far)
-	link_lods(root.get_node_or_null("ShadowProxy"), far)
-	chunks_built += 1
-	Prof.end("chunk_upload")
+	var st := {"key": key, "res": res, "root": root, "stage": 0}
+	while not _stage_step(st):
+		pass
 
 
 ## Streamed HUMAN_LAYER collision (balconies, fire escapes, awnings, benches, bins)
@@ -3118,6 +3071,7 @@ static func _tree_cell(p: Vector3) -> Vector2i:
 
 
 func chunk_props(key: Vector2i) -> Array:
+	var missing := _broken_snapshot()
 	var out: Array = []
 	var i := 0
 	var verge_keep := 2 if prop_density >= 0.75 else 1
@@ -3151,7 +3105,7 @@ func chunk_props(key: Vector2i) -> Array:
 			xf.basis = TreeKit.shape(xf.origin, sc)
 		elif thinned and kind in ["streetlight", "ac_unit"]:
 			continue
-		if not broken.is_empty() and broken.has(item_key(xf.origin)):
+		if not missing.is_empty() and missing.has(item_key(xf.origin)):
 			continue
 		out.append([kind, xf])
 	return out
@@ -3159,6 +3113,7 @@ func chunk_props(key: Vector2i) -> Array:
 
 ## Furniture drawn in a chunk at the current density: [kind, Transform3D].
 func chunk_furniture(key: Vector2i) -> Array:
+	var missing := _broken_snapshot()
 	var out: Array = []
 	var n := 0
 	# (Banners hang on street lights: only where that light is drawn.)
@@ -3168,7 +3123,7 @@ func chunk_furniture(key: Vector2i) -> Array:
 			if pp[0] == "streetlight":
 				lamps[Vector2i(int((pp[1] as Transform3D).origin.x * 10.0), int((pp[1] as Transform3D).origin.z * 10.0))] = true
 	for it in _furniture_by_chunk.get(key, []):
-		if not broken.is_empty() and broken.has(item_key((it[1] as Transform3D).origin)):
+		if not missing.is_empty() and missing.has(item_key((it[1] as Transform3D).origin)):
 			continue
 		if String(it[0]).begins_with("banner_"):
 			var bo: Vector3 = (it[1] as Transform3D).origin
@@ -3223,9 +3178,7 @@ func _add_props_kinds(root: Node3D, by_kind: Dictionary, pools: Variant = null) 
 			var trees := Node3D.new()
 			trees.name = "Props_" + kind
 			root.add_child(trees)
-			# Single consistent 3D tree model out to 460 m (no 82 m near/far swap
-			# and no 300 m pop-in; hands off silently to FarCity impostors in haze).
-			TreeKit.instance_batch(trees, kind.trim_prefix("tree_"), list, 460.0, false)
+			TreeKit.instance_batch(trees, kind.trim_prefix("tree_"), list, 460.0)
 			if TreeImpostors.ready():
 				TreeImpostors.place(trees, {kind.trim_prefix("tree_"): list}, 440.0, 2600.0)
 			continue
@@ -3363,58 +3316,37 @@ func _add_traffic(root: Node3D, key: Vector2i) -> void:
 	# Cars only ever drive inside their chunk (lanes are clipped to it), so the
 	# chunk itself is an exact culling box for the GPU-moved instances.
 	var bounds := AABB(Vector3(rect.position.x, -1.0, rect.position.y), Vector3(CHUNK, 70.0, CHUNK))  # (terrain)
-	var all_far: Array = []
 	for k in groups.size():
 		var g: Array = groups[k]
 		if g.is_empty() or car_meshes[k] == null:
 			continue
-		all_far.append_array(g)
-		# One packed buffer for near + mid LODs (much cheaper than per-instance setters
+		# One packed buffer for both LODs (much cheaper than per-instance setters
 		# on the main thread while chunks stream in).
 		var buf := _instance_buffer(g)
 		var band_nodes: Array[MultiMeshInstance3D] = []
-		for band in 2:   # near full model / mid LOD
+		for band in 3:   # near full model / mid LOD / far boxes
 			var mm := MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
 			mm.use_colors = true
 			mm.use_custom_data = true
-			mm.mesh = [car_meshes[k], car_mid_meshes[k]][band]
+			mm.mesh = [car_meshes[k], car_mid_meshes[k], car_far_meshes[k]][band]
 			mm.instance_count = g.size()
 			mm.buffer = buf
 			mm.custom_aabb = bounds
 			var mmi := MultiMeshInstance3D.new()
-			mmi.name = "Traffic_" + CAR_KINDS[k][0] + ["", "_mid"][band]
+			mmi.name = "Traffic_" + CAR_KINDS[k][0] + ["", "_mid", "_far"][band]
 			mmi.multimesh = mm
-			mmi.visibility_range_begin = [0.0, CAR_NEAR][band]
-			mmi.visibility_range_end = [CAR_NEAR, CAR_MID][band]
+			mmi.visibility_range_begin = [0.0, CAR_NEAR, CAR_MID][band]
+			mmi.visibility_range_end = [CAR_NEAR, CAR_MID, CAR_FAR][band]
 			mmi.visibility_range_begin_margin = 0.0 if band == 0 else 12.0
 			mmi.visibility_range_end_margin = 12.0
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			root.add_child(mmi)
 			band_nodes.append(mmi)
 		# Link parked-car LOD bands so transitions never double-draw two bands at once.
-		if band_nodes.size() == 2:
+		if band_nodes.size() == 3:
 			link_lods(band_nodes[0], band_nodes[1])
-	# Merge all parked cars' far-box LOD (240–520 m) into ONE MultiMesh per chunk
-	# instead of up to 15 separate MultiMeshInstance3D nodes per chunk.
-	if not all_far.is_empty() and not car_far_meshes.is_empty() and car_far_meshes[0] != null:
-		var fmm := MultiMesh.new()
-		fmm.transform_format = MultiMesh.TRANSFORM_3D
-		fmm.use_colors = true
-		fmm.use_custom_data = true
-		fmm.mesh = car_far_meshes[0]
-		fmm.instance_count = all_far.size()
-		fmm.buffer = _instance_buffer(all_far)
-		fmm.custom_aabb = bounds
-		var fmmi := MultiMeshInstance3D.new()
-		fmmi.name = "Traffic_far"
-		fmmi.multimesh = fmm
-		fmmi.visibility_range_begin = CAR_MID
-		fmmi.visibility_range_end = CAR_FAR
-		fmmi.visibility_range_begin_margin = 12.0
-		fmmi.visibility_range_end_margin = 12.0
-		fmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(fmmi)
+			link_lods(band_nodes[1], band_nodes[2])
 
 
 ## MultiMesh buffer (TRANSFORM_3D + colour + custom) for [xform, custom, colour] items.

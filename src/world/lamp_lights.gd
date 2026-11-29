@@ -155,9 +155,9 @@ func _process(dt: float) -> void:
 			l.light_energy = smoothstep(0.24, 0.70, night_level) * float(DISTRICT_ENERGY.get(district, 8.2))
 			l.spot_range = 22.0 if district in ["airport", "docks"] else 20.5
 			l.spot_angle = 56.0 if district in ["cbd", "midtown", "airport"] else 51.0
-			# One local shadow pool on High only (avoids positional shadow atlas
-			# churn and extra pass on Medium/Low mobile GPUs).
-			l.shadow_enabled = i == 0 and Settings.quality >= Settings.Quality.HIGH and float(cand[i][0]) < SHADOW_RANGE * SHADOW_RANGE
+			# One local shadow pool on Medium or High. The other lamps
+			# keep the rendered street coverage without extra shadow maps.
+			l.shadow_enabled = i == 0 and Settings.quality >= Settings.Quality.MEDIUM and float(cand[i][0]) < SHADOW_RANGE * SHADOW_RANGE
 			l.visible = true
 		else:
 			l.visible = false

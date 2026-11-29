@@ -229,20 +229,14 @@ func _apply_quality_preset() -> void:
 		if q <= 0:
 			sun.directional_shadow_max_distance = 120.0
 			sun.directional_shadow_split_1 = 0.12
-			sun.directional_shadow_blend_splits = false
 		elif q == 1:
 			sun.directional_shadow_max_distance = 160.0
 			sun.directional_shadow_split_1 = 0.11
-			sun.directional_shadow_blend_splits = false
 		else:
 			sun.directional_shadow_max_distance = 180.0
 			sun.directional_shadow_split_1 = 0.1
-			sun.directional_shadow_blend_splits = true
-		# 2048 directional shadow atlas on mobile/Medium (16 MB vs 64 MB VRAM and
-		# 4x lower shadow fillrate), 4096 on desktop High.
-		var is_mobile := OS.has_feature("mobile")
-		var atlas_sz := 4096 if (q >= 2 and not is_mobile) else 2048
-		RenderingServer.directional_shadow_atlas_set_size(atlas_sz, true)
+		# Medium and High use finer shadow texels. Low keeps the smaller atlas.
+		RenderingServer.directional_shadow_atlas_set_size(4096 if q >= 1 else 2048, true)
 
 
 ## The Settings autoload (looked up, not named: tool scripts run without it).
@@ -275,8 +269,6 @@ func set_weather(name: String, instant := false) -> void:
 		wetness = clampf(w["rain"] * 1.2, 0.0, 1.0)
 
 
-var _apply_acc := 0.0
-var _last_indoor := -1.0
 var _last_lamps := -1.0
 
 
@@ -289,14 +281,7 @@ func _process(dt: float) -> void:
 			_weather_left -= dt
 			if _weather_left <= 0.0:
 				set_weather(_next_weather())
-	_apply_acc += dt
-	var urgent := _flash > 0.0 or absf(_interior_mix - _last_indoor) > 0.002
-	if not urgent and _apply_acc < 0.1:
-		return
-	var step_dt := _apply_acc
-	_apply_acc = 0.0
-	_last_indoor = _interior_mix
-	_apply(step_dt, false)
+	_apply(dt, false)
 
 
 ## Mostly fair: bright, clear and warm skies most of the time, occasional

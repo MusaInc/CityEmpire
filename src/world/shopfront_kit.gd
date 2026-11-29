@@ -22,7 +22,7 @@ extends RefCounted
 const BAY := 6.0
 const RANGE := 210.0
 const PROP_RANGE := 70.0
-const CELL := 200.0
+const CELL := 50.0
 const GLASS_Z := 0.28        # the shop windows' line, out from the wall
 const PIER := 0.22           # half a pier at each end of a bay
 const DOOR_W := 1.15
@@ -178,8 +178,7 @@ static func place(root: Node3D, list: Array) -> void:
 		var prop := kind in ["aboard", "planter"]
 		mi.visibility_range_end = PROP_RANGE if prop else RANGE
 		mi.visibility_range_end_margin = 25.0
-		# Flush against building shells already shadowed by ShadowProxy.
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if prop else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		root.add_child(mi)
 
 

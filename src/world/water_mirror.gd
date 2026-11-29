@@ -62,8 +62,8 @@ func _ensure_setup() -> void:
 		cam.near = 0.4
 		vp.add_child(cam)
 		RenderingServer.global_shader_parameter_set("mirror_tex", vp.get_texture())
-	vp.mesh_lod_threshold = 6.0 if quality >= 2 else 10.0
-	cam.far = 3200.0 if quality >= 2 else 2400.0
+	vp.mesh_lod_threshold = 4.0 if quality >= 2 else 8.0
+	cam.far = 4500.0 if quality >= 2 else 3800.0
 	if not RenderingServer.frame_pre_draw.is_connected(_pre_draw):
 		RenderingServer.frame_pre_draw.connect(_pre_draw)
 
@@ -191,27 +191,16 @@ func _water_in_view(c: Camera3D) -> bool:
 	if _frame % 6 != 0:
 		return _seen
 	_seen = false
-	var space: PhysicsDirectSpaceState3D = null
-	if cp.y < 85.0:
-		var w3d := get_viewport().find_world_3d()
-		if w3d:
-			space = w3d.direct_space_state
 	for gy in 4:
 		for gx in 5:
 			var d := c.project_ray_normal(r * Vector2(0.05 + 0.225 * gx, 0.4 + 0.19 * gy))
 			if d.y >= -0.002:
 				continue
 			var hit_t := (PLANE_Y - cp.y) / d.y
-			if hit_t > 2400.0:
+			if hit_t > 3000.0:
 				continue
 			var hp := cp + d * hit_t
 			if not water_fn.is_valid() or bool(water_fn.call(hp)):
-				# Skip rendering the full second 3D pass when downtown skyscrapers
-				# completely occlude the distant sea along this ray.
-				if space != null and hit_t > 55.0:
-					var q := PhysicsRayQueryParameters3D.create(cp, hp - d * 2.0, 1)
-					if not space.intersect_ray(q).is_empty():
-						continue
 				_seen = true
 				return true
 	return false

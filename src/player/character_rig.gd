@@ -1607,29 +1607,11 @@ func debug_state() -> Dictionary:
 
 
 # ------------------------------------------------------------------ update
-var _seated_acc := 0.0
-
-
 func _process(dt: float) -> void:
-	if player == null or (not wardrobe_preview and not visible):
+	if player == null:
 		return
 	dt = minf(dt, 1.0 / 20.0)
 	_time += dt
-	if vehicle_seated and not wardrobe_preview:
-		# Seated driver inside cabin: update steering/head pose at ~20 Hz and
-		# skip outdoor scarf/cloth simulation (cuts driving rig CPU by ~65%).
-		_seated_acc += dt
-		if _seated_acc < 0.048:
-			return
-		var sdt := minf(_seated_acc, 0.1)
-		_seated_acc = 0.0
-		_vehicle_grip_side = ""
-		_pose_vehicle_seated(sdt)
-		_guard_limbs()
-		_no_pops(sdt)
-		_sync_skeleton()
-		return
-	_seated_acc = 0.0
 	if wardrobe_preview:
 		position = Vector3.ZERO
 		var pose := {}

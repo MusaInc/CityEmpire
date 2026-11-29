@@ -24,9 +24,9 @@ extends Node3D
 ## (project.godot: 256 px, 8 slots), and only when recaptured – never every
 ## frame. Off on Low (the shaders' fake reflections carry it, refl_probe = 0).
 
-const STREET_STEP := 120.0
-const CITY_STEP := 320.0
-const LIGHT_EVERY := 75.0
+const STREET_STEP := 36.0
+const CITY_STEP := 240.0
+const LIGHT_EVERY := 40.0
 const STREET_SIZE := Vector3(180.0, 90.0, 180.0)
 const CITY_SIZE := Vector3(900.0, 320.0, 900.0)
 const CAPTURE_FRAMES := 9     # six faces + filtering, with a margin
@@ -87,14 +87,21 @@ func _on_settings_changed() -> void:
 	var settings := get_node_or_null("/root/Settings")
 	if settings == null:
 		return
-	quality = clampi(int(settings.quality), 0, 2)
+	var next_quality := clampi(int(settings.quality), 0, 2)
+	if next_quality == quality:
+		return
+	quality = next_quality
 	on = quality >= 1
 	RenderingServer.global_shader_parameter_set("refl_probe", 1.0 if on else 0.0)
 	if on and quality >= 2 and _layers.size() < 2:
 		_layers.append(_make_layer("City", CITY_SIZE, CITY_STEP, false, 0.0, 0.92))
 	for i in _layers.size():
 		var active := on and (i == 0 or quality >= 2)
-		for p: ReflectionProbe in _layers[i]["probes"]:
+		var layer: Dictionary = _layers[i]
+		if not active:
+			layer["live"] = -1
+			layer["pending"] = -1
+		for p: ReflectionProbe in layer["probes"]:
 			p.visible = active
 			if not active:
 				p.intensity = 0.0
@@ -140,7 +147,8 @@ func _process(dt: float) -> void:
 			_ball.global_position = c.global_position - c.global_basis.z * 7.0 - c.global_basis.y * 1.0
 	var indoor: float = float(indoor_fn.call()) if indoor_fn.is_valid() else 0.0
 	var lsig: Vector3 = light_fn.call() if light_fn.is_valid() else Vector3.ZERO
-	for l: Dictionary in _layers:
+	for i in (2 if quality >= 2 else 1):
+		var l: Dictionary = _layers[i]
 		var probes: Array = l["probes"]
 		# A capture in flight: swap it in once its faces are done.
 		if int(l["pending"]) >= 0:

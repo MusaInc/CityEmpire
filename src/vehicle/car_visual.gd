@@ -546,10 +546,11 @@ func _auto_dent(strength: float, at: Vector3, n: Vector3, _other: Object) -> voi
 	if path != "" and not _dent_cache.has(path):
 		# First impact on an uncached vehicle model: build vertex/triangle/part
 		# spatial indices off-thread so physics never stalls 100+ ms mid-crash.
-		var src: Mesh = load_mesh(path)
-		warm_dent_cache_async(path, src, func():
-			if is_instance_valid(self) and is_inside_tree():
-				dent(at, -n, depth, radius))
+		var local_at := body.to_local(at)
+		var local_dir := (body.global_basis.inverse() * -n).normalized()
+		warm_dent_cache_async(path, load_mesh(path), func():
+			if is_inside_tree() and is_instance_valid(body):
+				dent(body.to_global(local_at), body.global_basis * local_dir, depth, radius))
 		return
 	dent(at, -n, depth, radius)
 
@@ -902,7 +903,7 @@ func _process(dt: float) -> void:
 func dent(world_at: Vector3, dir: Vector3, amount: float, radius := 0.9) -> void:
 	if body == null or body.mesh == null or _dent_cooldown > 0.0:
 		return
-	_dent_cooldown = 0.25
+	_dent_cooldown = 0.12
 	var inv := body.global_transform.affine_inverse()
 	var c := inv * world_at
 	var d := (inv.basis * dir).normalized()
@@ -1129,10 +1130,11 @@ static func warm_dent_cache_async(path: String, src: Mesh = null, on_ready := Ca
 
 
 static func _finish_warm_async(path: String, c: Dictionary, pm_all: Array, plists: Array) -> void:
-	if _warm_tasks.has(path):
-		var tid: int = _warm_tasks[path]
-		_warm_tasks.erase(path)
-		WorkerThreadPool.wait_for_task_completion(tid)
+	if not _warm_tasks.has(path):
+		return
+	var tid: int = _warm_tasks[path]
+	_warm_tasks.erase(path)
+	WorkerThreadPool.wait_for_task_completion(tid)
 	_part_cache[path] = pm_all
 	_part_lists_cache[path] = plists
 	_dent_cache[path] = c

@@ -793,14 +793,14 @@ func _process(dt: float) -> void:
 			_island_traffic = get_tree().get_first_node_in_group("island_traffic") as IslandTraffic
 			_island_check_t = 1.0 if _island_traffic == null else 0.0
 	var frame := Engine.get_process_frames()
-	if (frame % 6) == 0 or _vehicles.is_empty():
+	if (frame & 3) == 0 or _vehicles.is_empty():
 		_collect_vehicles(focus)
 	_panic_calls.clear()
 	for pr in _people:
 		if float(pr.get("fear", 0.0)) > 0.64 and float(pr.get("firsthand", 0.0)) > 0.0:
 			var at: Vector3 = pr["pos"]
 			_panic_calls.append(Vector2(at.x, at.z))
-	if frame % 5 == 0:
+	if frame % 3 == 0:
 		_queue_up(focus)
 	var keep: Array = []
 	var crossing_people := PackedVector3Array()
@@ -812,24 +812,20 @@ func _process(dt: float) -> void:
 	var fz := focus.z
 	var over_budget := _target_count > 0 and _people.size() > _target_count + 4
 	var keep_r := KEEP * 0.72 if over_budget else KEEP
-	var driving_now := game != null and game.driving != ""
-	var r1_sq := (24.0 * 24.0) if driving_now else (36.0 * 36.0)
-	var r2_sq := (52.0 * 52.0) if driving_now else (64.0 * 64.0)
-	var r3_sq := (82.0 * 82.0) if driving_now else (96.0 * 96.0)
 	for pr in _people:
 		if float(pr.get("fade", 1.0)) < 1.0:
 			pr["fade"] = minf(float(pr["fade"]) + dt / 0.9, 1.0)
 		var p0: Vector3 = pr["pos"]
 		var d2_focus := (p0.x - fx) * (p0.x - fx) + (p0.z - fz) * (p0.z - fz) if p0 != Vector3.ZERO else 0.0
-		# Speed-aware Simulation LOD: tighter bands while driving past at speed.
-		var every := 1 if d2_focus < r1_sq or p0 == Vector3.ZERO else (2 if d2_focus < r2_sq else (3 if d2_focus < r3_sq else 4))
+		# Keep motion continuous for people near the road and sidewalk.
+		var every := 1 if d2_focus < 48.0 * 48.0 else (2 if d2_focus < 75.0 * 75.0 else 3)
 		var slot := int(pr.get("slot", 0))
 		var lag := float(pr.get("lag", 0.0)) + dt
 		if every > 1 and (frame + slot) % every != 0:
 			pr["lag"] = lag
 		else:
 			pr["lag"] = 0.0
-			_step(pr, minf(lag, 0.14), me, eye, d2_focus)
+			_step(pr, minf(lag, 0.1), me, eye, d2_focus)
 		var p: Vector3 = pr["pos"]
 		if pr["state"] == "gone":
 			_recycle_person(pr)
@@ -1503,9 +1499,9 @@ func _draw_people() -> void:
 				var cy := cos(yaw)
 				var sy := sin(yaw)
 				var o: Vector3 = pr["pos"]
-				buf[j] = cy * sv.x; buf[j + 1] = 0.0; buf[j + 2] = sy * sv.z; buf[j + 3] = o.x
+				buf[j] = cy * sv.x; buf[j + 1] = 0.0; buf[j + 2] = sy * sv.x; buf[j + 3] = o.x
 				buf[j + 4] = 0.0; buf[j + 5] = sv.y; buf[j + 6] = 0.0; buf[j + 7] = o.y
-				buf[j + 8] = -sy * sv.x; buf[j + 9] = 0.0; buf[j + 10] = cy * sv.z; buf[j + 11] = o.z
+				buf[j + 8] = -sy * sv.z; buf[j + 9] = 0.0; buf[j + 10] = cy * sv.z; buf[j + 11] = o.z
 				var c: Color
 				if pr.has("top_lin"):
 					c = pr["top_lin"]
@@ -1568,9 +1564,9 @@ func _draw_blobs(focus: Vector3, aabb: AABB) -> void:
 		var yaw: float = pr["yaw"]
 		var cy := cos(yaw)
 		var sy := sin(yaw)
-		buf[j] = cy * sv.x; buf[j + 1] = 0.0; buf[j + 2] = sy * sv.z; buf[j + 3] = o.x
+		buf[j] = cy * sv.x; buf[j + 1] = 0.0; buf[j + 2] = sy * sv.x; buf[j + 3] = o.x
 		buf[j + 4] = 0.0; buf[j + 5] = 1.0; buf[j + 6] = 0.0; buf[j + 7] = o.y + 0.035
-		buf[j + 8] = -sy * sv.x; buf[j + 9] = 0.0; buf[j + 10] = cy * sv.z; buf[j + 11] = o.z
+		buf[j + 8] = -sy * sv.z; buf[j + 9] = 0.0; buf[j + 10] = cy * sv.z; buf[j + 11] = o.z
 		buf[j + 12] = clampf((max_d - sqrt(d2)) / 12.0, 0.0, 1.0)
 		buf[j + 13] = 0.0; buf[j + 14] = 0.0; buf[j + 15] = 0.0
 		j += 16

@@ -76,21 +76,20 @@ void fragment() {
 	// Subtle photographic barrel lens distortion, scaled so edges stay inside [0, 1].
 	vec2 uv = clamp(0.5 + q_raw * (1.0 - lens_distort * 0.5 + lens_distort * r2 * 2.0), vec2(0.001), vec2(0.999));
 	vec2 px = 1.0 / VIEWPORT_SIZE;
+	vec3 g = vec3(1.0 / 2.2);
 	vec3 centre = texture(screen_tex, uv).rgb;
-	// Fast gamma-2 approximation (sqrt / square) avoids 7 transcendental pow()
-	// calls per pixel on mobile GPUs while keeping identical CAS & tone behavior.
-	vec3 c = sqrt(max(centre, 0.0));
+	vec3 c = pow(max(centre, 0.0), g);
 	if (sharpen > 0.005) {
-		vec3 n = sqrt(max(texture(screen_tex, uv + vec2(0.0, -px.y)).rgb, 0.0));
-		vec3 s = sqrt(max(texture(screen_tex, uv + vec2(0.0, px.y)).rgb, 0.0));
-		vec3 e = sqrt(max(texture(screen_tex, uv + vec2(px.x, 0.0)).rgb, 0.0));
-		vec3 w = sqrt(max(texture(screen_tex, uv + vec2(-px.x, 0.0)).rgb, 0.0));
+		vec3 n = pow(max(texture(screen_tex, uv + vec2(0.0, -px.y)).rgb, 0.0), g);
+		vec3 s = pow(max(texture(screen_tex, uv + vec2(0.0, px.y)).rgb, 0.0), g);
+		vec3 e = pow(max(texture(screen_tex, uv + vec2(px.x, 0.0)).rgb, 0.0), g);
+		vec3 w = pow(max(texture(screen_tex, uv + vec2(-px.x, 0.0)).rgb, 0.0), g);
 		c = mix(c, cas(c, n, s, e, w, sharpen), sharpen);
 	}
 	// Subtle local clarity against lod-2 blur, masked from blacks and highlights.
 	if (clarity > 0.005) {
 		float lc = luma(c);
-		float lb = luma(sqrt(max(textureLod(screen_mip, uv, 2.0).rgb, 0.0)));
+		float lb = luma(pow(max(textureLod(screen_mip, uv, 2.0).rgb, 0.0), g));
 		c *= 1.0 + clamp(lc - lb, -0.12, 0.12) * clarity * 4.0
 			* smoothstep(0.04, 0.3, lc) * (1.0 - smoothstep(0.75, 1.05, lc));
 	}
@@ -102,7 +101,7 @@ void fragment() {
 	c = c * (1.0 - film_toe) + film_toe;
 	if (lens > 0.01) {
 		float th = mix(lens_threshold * 2.2, lens_threshold, night);
-		c += sqrt(max(lens_light(screen_mip, uv, px, th, streak_tint, night), 0.0))
+		c += pow(max(lens_light(screen_mip, uv, px, th, streak_tint, night), 0.0), g)
 			* lens * mix(0.32, 0.78, night);
 	}
 	c = saturate_col(c, saturation);
@@ -114,6 +113,5 @@ void fragment() {
 	vec2 h = fract(sin(vec2(dot(FRAGCOORD.xy, vec2(12.9898, 78.233)),
 		dot(FRAGCOORD.xy, vec2(39.3468, 11.135)))) * 43758.5453);
 	c += (h.x + h.y - 1.0) / 255.0 * dither;
-	c = max(c, 0.0);
-	ALBEDO = c * c;
+	ALBEDO = pow(max(c, 0.0), vec3(2.2));
 }

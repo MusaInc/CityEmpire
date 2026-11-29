@@ -1738,11 +1738,15 @@ var _retire_interiors: Array[Node] = []
 
 
 func _retire_interior(id: String) -> void:
-	var si: Node = interiors.get(id)
+	var si: ShopInterior = interiors.get(id)
 	interiors.erase(id)
 	_front_rooms.erase(id)
 	if si == null or not is_instance_valid(si):
 		return
+	# A detached probe can still be queued for a cubemap face. Release its
+	# renderer instance this frame instead of leaving it in the retire queue.
+	if is_instance_valid(si._room_probe):
+		si._room_probe.queue_free()
 	si.visible = false
 	si.process_mode = Node.PROCESS_MODE_DISABLED
 	if si.get_parent():
@@ -4606,11 +4610,9 @@ func load_game() -> bool:
 func _on_cpu_pressure(tier: int) -> void:
 	if world:
 		world.max_builds_per_frame = 2 if tier <= 0 else 1
-		world.build_budget_ms = 4.0 if tier <= 0 else (2.5 if tier == 1 else 1.8)
 		world.upload_budget_ms = (2.2 if OS.has_feature("mobile") else 3.0) if tier <= 0 else (1.5 if tier == 1 else 1.0)
 		if world.mainland:
 			world.mainland.max_builds_per_frame = world.max_builds_per_frame
-			world.mainland.build_budget_ms = world.build_budget_ms
 			world.mainland.upload_budget_ms = world.upload_budget_ms
 
 
