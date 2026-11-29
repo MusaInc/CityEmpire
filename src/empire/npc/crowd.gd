@@ -398,6 +398,9 @@ func _acquire_person() -> Dictionary:
 
 func _recycle_person(pr: Dictionary) -> void:
 	_release_seat(pr)
+	pr.erase("scale_v")
+	pr.erase("top_lin")
+	pr.erase("seed_f")
 	if _pool.size() < 96:
 		_pool.append(pr)
 
@@ -790,14 +793,14 @@ func _process(dt: float) -> void:
 			_island_traffic = get_tree().get_first_node_in_group("island_traffic") as IslandTraffic
 			_island_check_t = 1.0 if _island_traffic == null else 0.0
 	var frame := Engine.get_process_frames()
-	if (frame & 3) == 0 or _vehicles.is_empty():
+	if (frame % 6) == 0 or _vehicles.is_empty():
 		_collect_vehicles(focus)
 	_panic_calls.clear()
 	for pr in _people:
 		if float(pr.get("fear", 0.0)) > 0.64 and float(pr.get("firsthand", 0.0)) > 0.0:
 			var at: Vector3 = pr["pos"]
 			_panic_calls.append(Vector2(at.x, at.z))
-	if frame % 3 == 0:
+	if frame % 5 == 0:
 		_queue_up(focus)
 	var keep: Array = []
 	var crossing_people := PackedVector3Array()
@@ -809,14 +812,17 @@ func _process(dt: float) -> void:
 	var fz := focus.z
 	var over_budget := _target_count > 0 and _people.size() > _target_count + 4
 	var keep_r := KEEP * 0.72 if over_budget else KEEP
+	var driving_now := game != null and game.driving != ""
+	var r1_sq := (24.0 * 24.0) if driving_now else (36.0 * 36.0)
+	var r2_sq := (52.0 * 52.0) if driving_now else (64.0 * 64.0)
+	var r3_sq := (82.0 * 82.0) if driving_now else (96.0 * 96.0)
 	for pr in _people:
 		if float(pr.get("fade", 1.0)) < 1.0:
 			pr["fade"] = minf(float(pr["fade"]) + dt / 0.9, 1.0)
 		var p0: Vector3 = pr["pos"]
 		var d2_focus := (p0.x - fx) * (p0.x - fx) + (p0.z - fz) * (p0.z - fz) if p0 != Vector3.ZERO else 0.0
-		# Simulation LOD: <36 m every frame, <64 m every 2nd, <96 m every 3rd,
-		# >=96 m every 4th frame, staggered by slot with accumulated dt.
-		var every := 1 if d2_focus < 36.0 * 36.0 or p0 == Vector3.ZERO else (2 if d2_focus < 64.0 * 64.0 else (3 if d2_focus < 96.0 * 96.0 else 4))
+		# Speed-aware Simulation LOD: tighter bands while driving past at speed.
+		var every := 1 if d2_focus < r1_sq or p0 == Vector3.ZERO else (2 if d2_focus < r2_sq else (3 if d2_focus < r3_sq else 4))
 		var slot := int(pr.get("slot", 0))
 		var lag := float(pr.get("lag", 0.0)) + dt
 		if every > 1 and (frame + slot) % every != 0:
@@ -1487,17 +1493,36 @@ func _draw_people() -> void:
 			var buf: PackedFloat32Array = _mm_bufs[i]
 			var j := 0
 			for pr in list:
-				var b := Basis(Vector3.UP, float(pr["yaw"])).scaled(_person_scale(pr))
+				var sv: Vector3
+				if pr.has("scale_v"):
+					sv = pr["scale_v"]
+				else:
+					sv = _person_scale(pr)
+					pr["scale_v"] = sv
+				var yaw: float = pr["yaw"]
+				var cy := cos(yaw)
+				var sy := sin(yaw)
 				var o: Vector3 = pr["pos"]
-				buf[j] = b.x.x; buf[j + 1] = b.y.x; buf[j + 2] = b.z.x; buf[j + 3] = o.x
-				buf[j + 4] = b.x.y; buf[j + 5] = b.y.y; buf[j + 6] = b.z.y; buf[j + 7] = o.y
-				buf[j + 8] = b.x.z; buf[j + 9] = b.y.z; buf[j + 10] = b.z.z; buf[j + 11] = o.z
-				var c: Color = (pr["top"] as Color).srgb_to_linear()
+				buf[j] = cy * sv.x; buf[j + 1] = 0.0; buf[j + 2] = sy * sv.z; buf[j + 3] = o.x
+				buf[j + 4] = 0.0; buf[j + 5] = sv.y; buf[j + 6] = 0.0; buf[j + 7] = o.y
+				buf[j + 8] = -sy * sv.x; buf[j + 9] = 0.0; buf[j + 10] = cy * sv.z; buf[j + 11] = o.z
+				var c: Color
+				if pr.has("top_lin"):
+					c = pr["top_lin"]
+				else:
+					c = (pr["top"] as Color).srgb_to_linear()
+					pr["top_lin"] = c
 				buf[j + 12] = c.r; buf[j + 13] = c.g; buf[j + 14] = c.b; buf[j + 15] = float(pr.get("fear", 0.0))
 				# Pack pose_mode * 32 + fade_steps (0..16) + seed (0..1) into INSTANCE_CUSTOM.y.
 				var fk := 16.0 - floorf(clampf(float(pr.get("fade", 1.0)), 0.0, 1.0) * 16.0)
 				var pm := float(int(pr.get("pose", 0))) * 32.0
-				buf[j + 16] = float(pr["stride"]); buf[j + 17] = fposmod(float(pr["seed"]), 1.0) + fk + pm; buf[j + 18] = float(pr["walk"]); buf[j + 19] = float(pr["look"])
+				var sf: float
+				if pr.has("seed_f"):
+					sf = pr["seed_f"]
+				else:
+					sf = fposmod(float(pr["seed"]), 1.0)
+					pr["seed_f"] = sf
+				buf[j + 16] = float(pr["stride"]); buf[j + 17] = sf + fk + pm; buf[j + 18] = float(pr["walk"]); buf[j + 19] = float(pr["look"])
 				j += 20
 			mm.buffer = buf
 		mmi.custom_aabb = aabb
@@ -1522,24 +1547,37 @@ func _draw_blobs(focus: Vector3, aabb: AABB) -> void:
 			cap *= 2
 		mm.instance_count = cap
 		_blob_buf.resize(cap * 16)
-	mm.visible_instance_count = cnt
 	if cnt == 0:
+		mm.visible_instance_count = 0
 		return
 	var buf := _blob_buf
+	var fx := focus.x
+	var fz := focus.z
+	var max_d := NEAR + 6.0
+	var max_d2 := max_d * max_d
 	var j := 0
+	var vis := 0
 	for pr in _people:
 		var o: Vector3 = pr["pos"]
-		var scale := _person_scale(pr)
-		scale.y = 1.0
-		var b := Basis(Vector3.UP, float(pr["yaw"])).scaled(scale)
-		buf[j] = b.x.x; buf[j + 1] = b.y.x; buf[j + 2] = b.z.x; buf[j + 3] = o.x
-		buf[j + 4] = b.x.y; buf[j + 5] = b.y.y; buf[j + 6] = b.z.y; buf[j + 7] = o.y + 0.035
-		buf[j + 8] = b.x.z; buf[j + 9] = b.y.z; buf[j + 10] = b.z.z; buf[j + 11] = o.z
-		var d := Vector2(o.x - focus.x, o.z - focus.z).length()
-		buf[j + 12] = clampf((NEAR + 6.0 - d) / 12.0, 0.0, 1.0)
+		var dx := o.x - fx
+		var dz := o.z - fz
+		var d2 := dx * dx + dz * dz
+		if d2 >= max_d2:
+			continue
+		var sv: Vector3 = pr["scale_v"]
+		var yaw: float = pr["yaw"]
+		var cy := cos(yaw)
+		var sy := sin(yaw)
+		buf[j] = cy * sv.x; buf[j + 1] = 0.0; buf[j + 2] = sy * sv.z; buf[j + 3] = o.x
+		buf[j + 4] = 0.0; buf[j + 5] = 1.0; buf[j + 6] = 0.0; buf[j + 7] = o.y + 0.035
+		buf[j + 8] = -sy * sv.x; buf[j + 9] = 0.0; buf[j + 10] = cy * sv.z; buf[j + 11] = o.z
+		buf[j + 12] = clampf((max_d - sqrt(d2)) / 12.0, 0.0, 1.0)
 		buf[j + 13] = 0.0; buf[j + 14] = 0.0; buf[j + 15] = 0.0
 		j += 16
-	mm.buffer = buf
+		vis += 1
+	mm.visible_instance_count = vis
+	if vis > 0:
+		mm.buffer = buf
 	_blobs.custom_aabb = aabb
 
 

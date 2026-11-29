@@ -201,9 +201,10 @@ func _load(id: String, xf: Transform3D) -> void:
 	_lights(root, id)
 	Prof.end("venue_lights")
 	_cars(R)
-	Prof.begin("venue_craft")
-	_craft(R)
-	Prof.end("venue_craft")
+	if _sync_collide:
+		_craft(R)
+	else:
+		_craft.call_deferred(R)
 	for nm: String in R["marks"]:
 		if nm.begins_with("spot_") and not nm.begins_with("spot_car_"):
 			R["spots"].append([nm, (R["marks"][nm] as Transform3D).origin])

@@ -19,7 +19,7 @@ const LENS_SHADER := preload("res://src/vehicle/lamp_lens.gdshader")
 
 static var _mesh_cache := {}
 static var _mesh_cache_order: Array[String] = []
-const MESH_CACHE_MAX := 14
+const MESH_CACHE_MAX := 8
 static var _mat_cache := {}
 static var _lamp_cache := {}
 static var _flare_mat: ShaderMaterial
@@ -78,6 +78,7 @@ var _rest: Array = []             # per surface: original vertices
 ## (2026-11-27: a dent only visits the vertices near it – it used to loop
 ## over the whole body, tens of ms on the 50k-triangle cars).
 var _cells: Array = []
+var _vtris: Array = []
 const DENT_CELL := 0.5
 var dirt := 0.0
 var siren_on := false
@@ -537,10 +538,19 @@ func setup(p_car: Car) -> void:
 ## the velocity change (which already carries both cars' masses), a parking
 ## nudge leaves only paint marks, a rollover dents the roof it landed on.
 func _auto_dent(strength: float, at: Vector3, n: Vector3, _other: Object) -> void:
-	if strength < 3.2 or _showroom:
+	if strength < 3.2 or _showroom or body == null or body.mesh == null:
 		return
 	var depth := clampf((strength - 3.2) / 55.0, 0.02, 0.26)
 	var radius := clampf(0.55 + strength / 30.0, 0.6, 1.35)
+	var path := String(car.spec["body"]) if car != null else ""
+	if path != "" and not _dent_cache.has(path):
+		# First impact on an uncached vehicle model: build vertex/triangle/part
+		# spatial indices off-thread so physics never stalls 100+ ms mid-crash.
+		var src: Mesh = load_mesh(path)
+		warm_dent_cache_async(path, src, func():
+			if is_instance_valid(self) and is_inside_tree():
+				dent(at, -n, depth, radius))
+		return
 	dent(at, -n, depth, radius)
 
 
@@ -892,7 +902,7 @@ func _process(dt: float) -> void:
 func dent(world_at: Vector3, dir: Vector3, amount: float, radius := 0.9) -> void:
 	if body == null or body.mesh == null or _dent_cooldown > 0.0:
 		return
-	_dent_cooldown = 0.12
+	_dent_cooldown = 0.25
 	var inv := body.global_transform.affine_inverse()
 	var c := inv * world_at
 	var d := (inv.basis * dir).normalized()
@@ -970,7 +980,8 @@ func _dent_local(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
 		if hit:
 			arr[Mesh.ARRAY_VERTEX] = v
 			if not is_brittle and arr[Mesh.ARRAY_NORMAL] != null and _rest_idx[s].size() >= 3:
-				arr[Mesh.ARRAY_NORMAL] = _recompute_normals(v, _rest_idx[s], arr[Mesh.ARRAY_NORMAL] as PackedVector3Array, moved)
+				var vt: Array = _vtris[s] if s < _vtris.size() else []
+				arr[Mesh.ARRAY_NORMAL] = _recompute_normals(v, _rest_idx[s], arr[Mesh.ARRAY_NORMAL] as PackedVector3Array, moved, vt)
 			touched = true
 	if touched:
 		_rebuild()
@@ -985,22 +996,51 @@ func _dent_local(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
 
 ## Fast localized normal recomputation for dented vertices so crumpled metal
 ## catches light with realistic creases instead of flat showroom shading.
-static func _recompute_normals(v: PackedVector3Array, idx: PackedInt32Array, old_nrm: PackedVector3Array, moved: Dictionary) -> PackedVector3Array:
+## Uses prebuilt vertex->triangle adjacency `vtris` when available (O(|moved|)
+## instead of scanning all ~50k triangles in GDScript on every impact).
+static func _recompute_normals(v: PackedVector3Array, idx: PackedInt32Array, old_nrm: PackedVector3Array, moved: Dictionary, vtris: Array = []) -> PackedVector3Array:
 	var nrm := old_nrm.duplicate()
 	var accum := {}
-	var tri_count := idx.size() / 3
-	for t in tri_count:
-		var i0 := idx[t * 3]
-		var i1 := idx[t * 3 + 1]
-		var i2 := idx[t * 3 + 2]
-		if not (moved.has(i0) or moved.has(i1) or moved.has(i2)):
-			continue
-		var fn := (v[i1] - v[i0]).cross(v[i2] - v[i0])
-		if fn.length_squared() < 1e-10:
-			continue
-		for vi: int in [i0, i1, i2]:
-			if moved.has(vi):
-				accum[vi] = (accum.get(vi, Vector3.ZERO) as Vector3) + fn
+	if not vtris.is_empty():
+		var seen := {}
+		for mvi: int in moved:
+			if mvi < 0 or mvi >= vtris.size():
+				continue
+			for t: int in (vtris[mvi] as PackedInt32Array):
+				if seen.has(t):
+					continue
+				seen[t] = true
+				var base := t * 3
+				var i0 := idx[base]
+				var i1 := idx[base + 1]
+				var i2 := idx[base + 2]
+				var fn := (v[i1] - v[i0]).cross(v[i2] - v[i0])
+				if fn.length_squared() < 1e-10:
+					continue
+				if moved.has(i0):
+					accum[i0] = (accum.get(i0, Vector3.ZERO) as Vector3) + fn
+				if moved.has(i1):
+					accum[i1] = (accum.get(i1, Vector3.ZERO) as Vector3) + fn
+				if moved.has(i2):
+					accum[i2] = (accum.get(i2, Vector3.ZERO) as Vector3) + fn
+	else:
+		var tri_count := idx.size() / 3
+		for t in tri_count:
+			var base := t * 3
+			var i0 := idx[base]
+			var i1 := idx[base + 1]
+			var i2 := idx[base + 2]
+			if not (moved.has(i0) or moved.has(i1) or moved.has(i2)):
+				continue
+			var fn := (v[i1] - v[i0]).cross(v[i2] - v[i0])
+			if fn.length_squared() < 1e-10:
+				continue
+			if moved.has(i0):
+				accum[i0] = (accum.get(i0, Vector3.ZERO) as Vector3) + fn
+			if moved.has(i1):
+				accum[i1] = (accum.get(i1, Vector3.ZERO) as Vector3) + fn
+			if moved.has(i2):
+				accum[i2] = (accum.get(i2, Vector3.ZERO) as Vector3) + fn
 	for vi: int in accum:
 		var n: Vector3 = accum[vi]
 		if n.length_squared() > 1e-10:
@@ -1033,12 +1073,80 @@ func _ensure_copy() -> void:
 		_rest.append(cache["rest"][s])
 		_rest_idx.append(cache["idx"][s])
 		_cells.append(cache["cells"][s])
+		_vtris.append(cache["vtris"][s])
 
 
 static var _dent_cache := {}
 static var _dent_cache_order: Array[String] = []
-const DENT_CACHE_MAX := 8
+const DENT_CACHE_MAX := 5
 static var _part_lists_cache := {}
+static var _warm_tasks := {}         # path -> task_id
+static var _warm_waiters := {}       # path -> Array[Callable]
+
+
+static func warm_dent_cache_async(path: String, src: Mesh = null, on_ready := Callable()) -> void:
+	if _dent_cache.has(path):
+		if on_ready.is_valid():
+			on_ready.call()
+		return
+	if on_ready.is_valid():
+		var w: Array = _warm_waiters.get(path, [])
+		w.append(on_ready)
+		_warm_waiters[path] = w
+	if _warm_tasks.has(path):
+		return
+	if src == null:
+		src = load_mesh(path)
+	if src == null:
+		return
+	# Extract read-only mesh surface arrays on main thread (< 1 ms native copy),
+	# then build all spatial/part/triangle indices on WorkerThreadPool.
+	var raw_arrays: Array = []
+	var raw_kinds: Array = []
+	var aabb := src.get_aabb()
+	for s in src.get_surface_count():
+		raw_arrays.append(src.surface_get_arrays(s))
+		var sm := src.surface_get_material(s)
+		raw_kinds.append(sm.resource_name if sm else "")
+	var task_id := WorkerThreadPool.add_task(func():
+		var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "vtris": [], "kinds": []}
+		var pm_all: Array = []
+		for s in raw_arrays.size():
+			var arr: Array = raw_arrays[s]
+			var rv := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).duplicate()
+			var ridx := (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).duplicate()
+			var skind: String = raw_kinds[s]
+			c["arrays"].append(arr)
+			c["rest"].append(rv)
+			c["idx"].append(ridx)
+			c["cells"].append(_cells_for(rv))
+			c["vtris"].append(_vtris_for(rv.size(), ridx))
+			c["kinds"].append(skind)
+			pm_all.append(_part_map_surface(rv, ridx, skind, aabb))
+		var plists := _build_part_lists(c["idx"], pm_all)
+		_finish_warm_async.call_deferred(path, c, pm_all, plists), false, "car dent cache")
+	_warm_tasks[path] = task_id
+
+
+static func _finish_warm_async(path: String, c: Dictionary, pm_all: Array, plists: Array) -> void:
+	if _warm_tasks.has(path):
+		var tid: int = _warm_tasks[path]
+		_warm_tasks.erase(path)
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_part_cache[path] = pm_all
+	_part_lists_cache[path] = plists
+	_dent_cache[path] = c
+	_dent_cache_order.erase(path)
+	_dent_cache_order.append(path)
+	while _dent_cache_order.size() > DENT_CACHE_MAX:
+		var evict: String = _dent_cache_order.pop_front()
+		_dent_cache.erase(evict)
+		_part_lists_cache.erase(evict)
+	var waiters: Array = _warm_waiters.get(path, [])
+	_warm_waiters.erase(path)
+	for cb: Callable in waiters:
+		if cb.is_valid():
+			cb.call()
 
 
 ## Release cached mesh/damage/part arrays for vehicle bodies not in `keep_bodies`.
@@ -1072,6 +1180,12 @@ var _part_idx: Array = []
 static func _part_lists(path: String, idx_per_surface: Array, part_tri: Array) -> Array:
 	if _part_lists_cache.has(path):
 		return _part_lists_cache[path]
+	var out := _build_part_lists(idx_per_surface, part_tri)
+	_part_lists_cache[path] = out
+	return out
+
+
+static func _build_part_lists(idx_per_surface: Array, part_tri: Array) -> Array:
 	var out: Array = []
 	for s in idx_per_surface.size():
 		var src_idx: PackedInt32Array = idx_per_surface[s]
@@ -1089,7 +1203,6 @@ static func _part_lists(path: String, idx_per_surface: Array, part_tri: Array) -
 		for pid in tmp:
 			lists[pid] = PackedInt32Array(tmp[pid])
 		out.append(lists)
-	_part_lists_cache[path] = out
 	return out
 
 
@@ -1099,16 +1212,18 @@ static func warm_dent_cache(path: String, src: Mesh = null) -> Dictionary:
 		return _dent_cache[path]
 	if src == null:
 		src = load_mesh(path)
-	var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "kinds": []}
+	var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "vtris": [], "kinds": []}
 	if src != null:
 		for s in src.get_surface_count():
 			var arr := src.surface_get_arrays(s)
 			var rv := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).duplicate()
+			var ridx := (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).duplicate()
 			var sm := src.surface_get_material(s)
 			c["arrays"].append(arr)
 			c["rest"].append(rv)
-			c["idx"].append((arr[Mesh.ARRAY_INDEX] as PackedInt32Array).duplicate())
+			c["idx"].append(ridx)
 			c["cells"].append(_cells_for(rv))
+			c["vtris"].append(_vtris_for(rv.size(), ridx))
 			c["kinds"].append(sm.resource_name if sm else "")
 		_part_lists(path, c["idx"], part_map(path, src))   # (panels: loading, not mid-crash)
 	_dent_cache[path] = c
@@ -1134,6 +1249,29 @@ static func _cells_for(rv: PackedVector3Array) -> Dictionary:
 	for k in lists:
 		out[k] = PackedInt32Array(lists[k])
 	return out
+
+
+## Per-vertex incident triangle index lists for O(|moved|) normal recomputation.
+static func _vtris_for(v_count: int, idx: PackedInt32Array) -> Array:
+	var tmp: Array = []
+	tmp.resize(v_count)
+	var tri_count := idx.size() / 3
+	for t in tri_count:
+		var base := t * 3
+		for k in 3:
+			var vi := idx[base + k]
+			var lst = tmp[vi]
+			if lst == null:
+				lst = []
+				tmp[vi] = lst
+			(lst as Array).append(t)
+	var empty := PackedInt32Array()
+	for i in v_count:
+		if tmp[i] == null:
+			tmp[i] = empty
+		else:
+			tmp[i] = PackedInt32Array(tmp[i])
+	return tmp
 
 
 ## The working copy back into the body (dents, minus any panels that fell off).
@@ -1177,6 +1315,7 @@ func reset_dents() -> void:
 	_arrays.clear()
 	_rest.clear()
 	_cells.clear()
+	_vtris.clear()
 	_rest_idx.clear()
 	var mats: Array = []
 	for s in body.mesh.get_surface_count():
@@ -1245,6 +1384,19 @@ static func part_of(c: Vector3, aabb: AABB) -> int:
 	return NO_PART
 
 
+static func _part_map_surface(v: PackedVector3Array, idx: PackedInt32Array, skind: String, aabb: AABB) -> PackedByteArray:
+	var keep := skind in KEEP_MATS
+	var pm := PackedByteArray()
+	pm.resize(idx.size() / 3)
+	for t in pm.size():
+		if keep:
+			pm[t] = NO_PART
+			continue
+		var c := (v[idx[t * 3]] + v[idx[t * 3 + 1]] + v[idx[t * 3 + 2]]) / 3.0
+		pm[t] = part_of(c, aabb)
+	return pm
+
+
 static func part_map(body_name: String, mesh: Mesh) -> Array:
 	if _part_cache.has(body_name):
 		return _part_cache[body_name]
@@ -1252,19 +1404,9 @@ static func part_map(body_name: String, mesh: Mesh) -> Array:
 	var aabb := mesh.get_aabb()
 	for s in mesh.get_surface_count():
 		var src := mesh.surface_get_material(s)
-		var keep := (src.resource_name if src else "") in KEEP_MATS
+		var skind := src.resource_name if src else ""
 		var arr := mesh.surface_get_arrays(s)
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
-		var pm := PackedByteArray()
-		pm.resize(idx.size() / 3)
-		for t in pm.size():
-			if keep:
-				pm[t] = NO_PART
-				continue
-			var c := (v[idx[t * 3]] + v[idx[t * 3 + 1]] + v[idx[t * 3 + 2]]) / 3.0
-			pm[t] = part_of(c, aabb)
-		out.append(pm)
+		out.append(_part_map_surface(arr[Mesh.ARRAY_VERTEX], arr[Mesh.ARRAY_INDEX], skind, aabb))
 	_part_cache[body_name] = out
 	return out
 

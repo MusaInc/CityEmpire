@@ -1726,9 +1726,45 @@ func toggle_fast() -> void:
 
 # ----------------------------------------------------------- interiors
 var _interior_queue: Array = []
+var _retire_interiors: Array[Node] = []
+
+
+func _retire_interior(id: String) -> void:
+	var si: Node = interiors.get(id)
+	interiors.erase(id)
+	_front_rooms.erase(id)
+	if si == null or not is_instance_valid(si):
+		return
+	si.visible = false
+	si.process_mode = Node.PROCESS_MODE_DISABLED
+	if si.get_parent():
+		si.get_parent().remove_child(si)
+	_retire_interiors.append(si)
 
 
 func _drain_interiors() -> void:
+	# Stagger interior teardown across frames (32 leaf nodes/frame) so fast
+	# travel or garage entry never frees ~1,500 interior nodes in a single frame.
+	if not _retire_interiors.is_empty():
+		var freed := 0
+		var ops := 0
+		while not _retire_interiors.is_empty() and freed < 32 and ops < 64:
+			var node: Node = _retire_interiors.pop_back()
+			ops += 1
+			if not is_instance_valid(node):
+				continue
+			var cc := node.get_child_count()
+			if cc > 0:
+				_retire_interiors.append(node)
+				var take := mini(cc, 16)
+				for _i in take:
+					var ch := node.get_child(node.get_child_count() - 1)
+					node.remove_child(ch)
+					_retire_interiors.append(ch)
+					ops += 1
+			else:
+				node.queue_free()
+				freed += 1
 	while not _interior_queue.is_empty():
 		var u: Dictionary = _interior_queue.pop_front()
 		if not interiors.has(String(u["id"])):
@@ -1751,8 +1787,7 @@ func _stream_interiors() -> void:
 		if d < STREAM_IN and dy < 45.0 and not interiors.has(id):
 			to_build.append([d, u])
 		elif (d > STREAM_OUT or dy > 65.0) and interiors.has(id) and floor_unit != id:
-			interiors[id].queue_free()
-			interiors.erase(id)
+			_retire_interior(id)
 	if not to_build.is_empty():
 		to_build.sort_custom(func(a, b): return a[0] < b[0])
 		if state != "play":
@@ -1799,9 +1834,7 @@ func _stream_street_rooms(focus: Vector3, radius: float, budget: int) -> void:
 			continue
 		var u: Dictionary = unit_by_id[id]
 		if xy.distance_squared_to(Vector2(u["pos"][0], u["pos"][2])) > FRONT_OUT * FRONT_OUT:
-			interiors[id].queue_free()
-			interiors.erase(id)
-			_front_rooms.erase(id)
+			_retire_interior(id)
 	var nearby: Array = []
 	var lo := _front_key(xy - Vector2.ONE * radius)
 	var hi := _front_key(xy + Vector2.ONE * radius)
@@ -4600,6 +4633,14 @@ func _trim_unused_caches() -> void:
 
 
 func _exit_tree() -> void:
+	for tid in CarVisual._warm_tasks.values():
+		WorkerThreadPool.wait_for_task_completion(tid)
+	CarVisual._warm_tasks.clear()
+	CarVisual._warm_waiters.clear()
+	for node in _retire_interiors:
+		if is_instance_valid(node):
+			node.free()
+	_retire_interiors.clear()
 	SafeSave.settle()   # (an autosave still writing finishes before teardown)
 	if _cloud_sync.is_valid() and get_tree() and get_tree().process_frame.is_connected(_cloud_sync):
 		get_tree().process_frame.disconnect(_cloud_sync)

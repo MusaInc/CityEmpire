@@ -307,24 +307,43 @@ static func surface(radius := 28.0, pad := 0.0, tint := Color(0, 0, 0, 0), shado
 
 
 # ---------------------------------------------------------------- cards
+static var _box_cache := {}
+
+
 static func box(col: Color, radius := 22, pad := 18.0, border := Color(0, 0, 0, 0)) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = col
 	sb.set_corner_radius_all(radius)
 	sb.anti_aliasing = true
 	sb.corner_detail = 8
-	for s in ["left", "right", "top", "bottom"]:
-		sb.set("content_margin_" + s, pad)
+	sb.content_margin_left = pad
+	sb.content_margin_right = pad
+	sb.content_margin_top = pad
+	sb.content_margin_bottom = pad
 	if border.a > 0.0:
 		sb.border_color = border
 		sb.set_border_width_all(1)
 	return sb
 
 
+## Immutable cached StyleBoxFlat for read-only cards/panels/buttons (avoids
+## hundreds of per-open StyleBoxFlat allocations across Phone pages).
+static func shared_box(col: Color, radius := 22, pad := 18.0, border := Color(0, 0, 0, 0)) -> StyleBoxFlat:
+	var key := [col.to_rgba32(), radius, roundi(pad * 4.0), border.to_rgba32()]
+	var cached: StyleBoxFlat = _box_cache.get(key)
+	if cached != null:
+		return cached
+	cached = box(col, radius, pad, border)
+	if _box_cache.size() > 256:
+		_box_cache.clear()
+	_box_cache[key] = cached
+	return cached
+
+
 ## A solid content card; returns [card, its VBox].
 static func card(pad := 20.0, sep := 12, col = null) -> Array:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", box(col if col != null else CARD, 24, pad))
+	p.add_theme_stylebox_override("panel", shared_box(col if col != null else CARD, 24, pad))
 	var v := vbox(sep)
 	p.add_child(v)
 	return [p, v]
@@ -335,7 +354,7 @@ static func rounded(child: Control, sz: Vector2, radius := 18) -> Panel:
 	var p := Panel.new()
 	p.custom_minimum_size = sz
 	p.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
-	p.add_theme_stylebox_override("panel", box(CARD2, radius, 0))
+	p.add_theme_stylebox_override("panel", shared_box(CARD2, radius, 0))
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if child:
 		child.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)

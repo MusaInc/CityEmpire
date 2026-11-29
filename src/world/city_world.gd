@@ -173,7 +173,7 @@ var _props_by_chunk := {}
 var _planter_spots := {}  # (trees in planters are never thinned out: a bare planter reads as an empty box)
 var _all_keys: Array[Vector2i] = []
 var _loaded := {}      # key -> Node3D
-var _retire_chunks: Array[Node3D] = []
+var _retire_chunks: Array[Node] = []
 ## Far versions of every chunk (FarCity), shown while a chunk isn't loaded.
 var far_city: FarCity
 var _pending := {}     # key -> WorkerThreadPool task id
@@ -2438,9 +2438,25 @@ func update_streaming(pos: Vector3, budget := -1) -> void:
 		_stream_order.sort_custom(func(a, b): return _want[a] < _want[b])
 		_stream_cursor = 0
 	if not _retire_chunks.is_empty():
-		var retired: Node3D = _retire_chunks.pop_front()
-		if is_instance_valid(retired):
-			retired.queue_free()
+		var freed := 0
+		var ops := 0
+		while not _retire_chunks.is_empty() and freed < 48 and ops < 96:
+			var node: Node = _retire_chunks.pop_back()
+			ops += 1
+			if not is_instance_valid(node):
+				continue
+			var cc := node.get_child_count()
+			if cc > 0:
+				_retire_chunks.append(node)
+				var take := mini(cc, 24)
+				for _i in take:
+					var ch := node.get_child(node.get_child_count() - 1)
+					node.remove_child(ch)
+					_retire_chunks.append(ch)
+					ops += 1
+			else:
+				node.queue_free()
+				freed += 1
 	var in_flight := _pending.size()
 	var max_flight := 4 if speed > 20.0 else 3
 	while _stream_cursor < _stream_order.size() and in_flight < max_flight:
@@ -3079,37 +3095,58 @@ func _add_traffic(root: Node3D, key: Vector2i) -> void:
 	# Cars only ever drive inside their chunk (lanes are clipped to it), so the
 	# chunk itself is an exact culling box for the GPU-moved instances.
 	var bounds := AABB(Vector3(rect.position.x, -1.0, rect.position.y), Vector3(CHUNK, 70.0, CHUNK))  # (terrain)
+	var all_far: Array = []
 	for k in groups.size():
 		var g: Array = groups[k]
 		if g.is_empty() or car_meshes[k] == null:
 			continue
-		# One packed buffer for both LODs (much cheaper than per-instance setters
+		all_far.append_array(g)
+		# One packed buffer for near + mid LODs (much cheaper than per-instance setters
 		# on the main thread while chunks stream in).
 		var buf := _instance_buffer(g)
 		var band_nodes: Array[MultiMeshInstance3D] = []
-		for band in 3:   # near full model / mid LOD / far boxes
+		for band in 2:   # near full model / mid LOD
 			var mm := MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
 			mm.use_colors = true
 			mm.use_custom_data = true
-			mm.mesh = [car_meshes[k], car_mid_meshes[k], car_far_meshes[k]][band]
+			mm.mesh = [car_meshes[k], car_mid_meshes[k]][band]
 			mm.instance_count = g.size()
 			mm.buffer = buf
 			mm.custom_aabb = bounds
 			var mmi := MultiMeshInstance3D.new()
-			mmi.name = "Traffic_" + CAR_KINDS[k][0] + ["", "_mid", "_far"][band]
+			mmi.name = "Traffic_" + CAR_KINDS[k][0] + ["", "_mid"][band]
 			mmi.multimesh = mm
-			mmi.visibility_range_begin = [0.0, CAR_NEAR, CAR_MID][band]
-			mmi.visibility_range_end = [CAR_NEAR, CAR_MID, CAR_FAR][band]
+			mmi.visibility_range_begin = [0.0, CAR_NEAR][band]
+			mmi.visibility_range_end = [CAR_NEAR, CAR_MID][band]
 			mmi.visibility_range_begin_margin = 0.0 if band == 0 else 12.0
 			mmi.visibility_range_end_margin = 12.0
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			root.add_child(mmi)
 			band_nodes.append(mmi)
 		# Link parked-car LOD bands so transitions never double-draw two bands at once.
-		if band_nodes.size() == 3:
+		if band_nodes.size() == 2:
 			link_lods(band_nodes[0], band_nodes[1])
-			link_lods(band_nodes[1], band_nodes[2])
+	# Merge all parked cars' far-box LOD (240–520 m) into ONE MultiMesh per chunk
+	# instead of up to 15 separate MultiMeshInstance3D nodes per chunk.
+	if not all_far.is_empty() and not car_far_meshes.is_empty() and car_far_meshes[0] != null:
+		var fmm := MultiMesh.new()
+		fmm.transform_format = MultiMesh.TRANSFORM_3D
+		fmm.use_colors = true
+		fmm.use_custom_data = true
+		fmm.mesh = car_far_meshes[0]
+		fmm.instance_count = all_far.size()
+		fmm.buffer = _instance_buffer(all_far)
+		fmm.custom_aabb = bounds
+		var fmmi := MultiMeshInstance3D.new()
+		fmmi.name = "Traffic_far"
+		fmmi.multimesh = fmm
+		fmmi.visibility_range_begin = CAR_MID
+		fmmi.visibility_range_end = CAR_FAR
+		fmmi.visibility_range_begin_margin = 12.0
+		fmmi.visibility_range_end_margin = 12.0
+		fmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(fmmi)
 
 
 ## MultiMesh buffer (TRANSFORM_3D + colour + custom) for [xform, custom, colour] items.

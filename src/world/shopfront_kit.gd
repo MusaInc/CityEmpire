@@ -22,7 +22,7 @@ extends RefCounted
 const BAY := 6.0
 const RANGE := 135.0
 const PROP_RANGE := 70.0
-const CELL := 100.0
+const CELL := 200.0
 const GLASS_Z := 0.28        # the shop windows' line, out from the wall
 const PIER := 0.22           # half a pier at each end of a bay
 const DOOR_W := 1.15
