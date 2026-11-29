@@ -24,6 +24,10 @@ on:
       fix_build:
         description: "Only make an existing build testable (build number, e.g. 33) – skips building"
         default: ""
+      prepare_only:
+        description: "Export a signed IPA as a private workflow artifact"
+        type: boolean
+        default: false
       runner:
         description: "macOS runner image (macos-15-intel when arm64 runners are out of capacity)"
         default: "macos-15"
@@ -210,9 +214,10 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" PROVISIONING_PROFILE_SPECIFIER="" | tail -40
 
-      - name: Upload to TestFlight
+      - name: Sign and export the App Store Connect build
         if: inputs.fix_build == ''
         env:
+          DESTINATION: ${{ inputs.prepare_only && 'export' || 'upload' }}
           TEAM: ${{ secrets.APPLE_TEAM_ID }}
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER: ${{ secrets.ASC_ISSUER_ID }}
@@ -222,7 +227,7 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>$DESTINATION</string>
             <key>teamID</key><string>$TEAM</string>
             <key>signingStyle</key><string>automatic</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
@@ -233,7 +238,23 @@ jobs:
             -allowProvisioningUpdates \
             -authenticationKeyPath "$HOME/private_keys/AuthKey_${KEY_ID}.p8" \
             -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER" | tail -40
-          echo "Uploaded build $BUILD – it appears in App Store Connect → TestFlight after processing (5–30 min)."
+          if [[ "$DESTINATION" == "export" ]]; then
+            shopt -s nullglob
+            packages=(build/upload/*.ipa)
+            test "${#packages[@]}" -eq 1
+            unzip -tq "${packages[0]}"
+            echo "Prepared signed IPA for build $BUILD."
+          else
+            echo "Uploaded build $BUILD – it appears in App Store Connect → TestFlight after processing (5–30 min)."
+          fi
+
+      - name: Keep the signed IPA
+        if: inputs.prepare_only && inputs.fix_build == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorldState-${{ inputs.version }}-build-${{ env.BUILD }}
+          path: build/upload/*.ipa
+          if-no-files-found: error
 
       - name: Remove the key (build)
         if: always()
@@ -243,7 +264,7 @@ jobs:
   # API calls: a Linux runner does them for a tenth of the price.
   testable:
     needs: build
-    if: always() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.fix_build != ''))
+    if: always() && !inputs.prepare_only && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.fix_build != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
