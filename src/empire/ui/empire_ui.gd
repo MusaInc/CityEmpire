@@ -46,6 +46,7 @@ func _ready() -> void:
 	layer = 10
 	Glass.mode = String(get_node("/root/Settings").get("appearance")) if get_node_or_null("/root/Settings") else "auto"
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	set_process(false)
 	var root := Control.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -742,6 +743,10 @@ func _end_style_preview() -> void:
 		game.player.global_position = _style_player_position
 	game.camera.cam.transform = _style_camera_transform
 	game.camera.cam.fov = _style_camera_fov
+	game.camera.cam.h_offset = _style_camera_offset
+	set_process(false)
+	if get_viewport().size_changed.is_connected(_style_viewport_resized):
+		get_viewport().size_changed.disconnect(_style_viewport_resized)
 	game.player.visible = _style_had_player_visible
 	if _style_prev_cam != null and is_instance_valid(_style_prev_cam):
 		_style_prev_cam.make_current()
@@ -2361,12 +2366,21 @@ func _swatch(a: Color, b: Color, on: bool, cb: Callable) -> Button:
 ## Your character: the camera turns to face the hero (left of the screen),
 ## the choices sit on the right and every tap shows straight away. `first`:
 ## straight after the welcome, with a "Start" button.
+const Showroom = preload("res://src/empire/ui/wardrobe_showroom.gd")
+
 var _style_tab := "looks"
 var _style_orbit := 0.0
 var _style_portrait := false
 var _style_first := false
 var _style_camera_transform := Transform3D.IDENTITY
 var _style_camera_fov := 0.0
+var _style_camera_offset := 0.0
+var _style_yaw_display := 0.0
+var _style_zoom := 1.0
+var _style_zoom_display := 1.0
+var _style_close_display := 0.0
+var _style_panel_fraction := 0.365
+var _style_touch_points := {}
 var _style_prev_cam: Camera3D = null
 var _style_had_player_visible := true
 var _style_player_position := Vector3.ZERO
@@ -2381,10 +2395,18 @@ func open_style(first := false) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var e := game.empire
 	var l := HeroLook.current(e.flags)
-	if not game.rig.wardrobe_preview:
+	var entering: bool = not game.rig.wardrobe_preview
+	if entering:
 		_style_prev_cam = get_viewport().get_camera_3d()
 		_style_camera_transform = game.camera.cam.transform
 		_style_camera_fov = game.camera.cam.fov
+		_style_camera_offset = game.camera.cam.h_offset
+		_style_orbit = 0.22
+		_style_yaw_display = _style_orbit
+		_style_zoom = 1.0
+		_style_zoom_display = _style_zoom
+		_style_portrait = false
+		_style_close_display = 0.0
 		_style_had_player_visible = game.player.visible
 		_style_player_position = game.player.global_position
 		if game.rig.vehicle_seated:
@@ -2400,34 +2422,34 @@ func open_style(first := false) -> void:
 		game.rig.position = Vector3.ZERO
 		game.rig.set_facing(game.rig._facing)
 	_style_pose(true)
-	_style_frame()
-	var catcher := Control.new()  # (the left side stays clear: drag anywhere there to orbit the hero)
+	_style_touch_points.clear()
+	var catcher := Control.new()
 	catcher.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	catcher.mouse_filter = Control.MOUSE_FILTER_STOP
-	catcher.gui_input.connect(func(ev: InputEvent):
-		var dx := 0.0
-		if ev is InputEventScreenDrag:
-			dx = (ev as InputEventScreenDrag).relative.x
-		elif ev is InputEventMouseMotion and ((ev as InputEventMouseMotion).button_mask & MOUSE_BUTTON_MASK_LEFT):
-			dx = (ev as InputEventMouseMotion).relative.x
-		if not is_zero_approx(dx):
-			_style_orbit += dx * 0.012
-			_style_frame()
-			catcher.accept_event())
+	catcher.gui_input.connect(_style_preview_input.bind(catcher))
 	_panel_root.add_child(catcher)
-	# Fit the visible area (iPad 4:3, wide phones, safe area), hero on the left.
+
 	var vp := _panel_root.get_viewport_rect().size
 	var ins := _safe_insets()
 	var W := _style_width(vp.x)
-	var H := minf(244.0 if first else 650.0, vp.y - ins[1] - ins[3] - 36.0)
-	_style_inner = W - 60.0
+	var H := minf(310.0 if first else 666.0, vp.y - ins[1] - ins[3] - 44.0)
+	_style_panel_fraction = (W + 20.0 + float(ins[2])) / maxf(vp.x, 1.0)
+	if entering:
+		game.studio_light(true)
+		_style_frame()
+		get_viewport().size_changed.connect(_style_viewport_resized)
+		set_process(true)
+	_style_inner = W - 44.0
 	_panel = PanelContainer.new()
+	_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_panel.custom_minimum_size = Vector2(W, H)
-	_anchor(_panel, 1.0, 0.5, Vector2(-W - 24.0 - ins[2], -H * 0.5 + (ins[1] - ins[3]) * 0.5), Vector2(W, H))
+	_anchor(_panel, 1.0, 0.5, Vector2(-W - 20.0 - ins[2], -H * 0.5 + (ins[1] - ins[3]) * 0.5), Vector2(W, H))
 	_panel_root.add_child(_panel)
-	var v := S.vbox(12)
+	var v := Glass.vbox(9)
 	_panel.add_child(v)
-	var head := S.hbox(10)
+	var header_rows := Glass.vbox(8)
+	v.add_child(Showroom.surface(header_rows, 12))
+	var head := Glass.hbox(10)
 	var shop := style_shop
 	var title := "Your wardrobe"
 	if first:
@@ -2435,44 +2457,52 @@ func open_style(first := false) -> void:
 	elif shop != "":
 		title = _style_store_name if not _style_store_name.is_empty() else (
 			Wardrobe.boutique_name if shop == "clothes_boutique" else String(Wardrobe.STORES[shop]["name"]))
-	head.add_child(S.label(title, 28, S.PAPER, "black"))
-	head.add_child(S.spacer())
+	head.add_child(Glass.line(title, "title2", Showroom.TEXT))
 	if not first:
-		head.add_child(S.button("✕", _close_style, false, 52))
-	v.add_child(head)
-	var tabs := HFlowContainer.new()  # (wraps on narrow panels instead of running off screen)
-	tabs.add_theme_constant_override("h_separation", 8)
-	tabs.add_theme_constant_override("v_separation", 8)
-	var tab_list := [["looks", "Looks"], ["clothes", "Clothes"], ["extras", "Extras"], ["outfits", "Saved"], ["character", "Hero"]]
+		head.add_child(Showroom.button("×", _close_style))
+	header_rows.add_child(head)
+	var tabs := Glass.hbox(4)
+	var tab_list := [["looks", "Looks"], ["tops", "Tops"], ["bottoms", "Bottoms"], ["extras", "Extras"], ["outfits", "Saved"], ["character", "Hero"]]
 	if first:
 		_style_tab = "character"
 	elif shop != "":
-		tab_list = [["clothes", "Clothes"], ["extras", "Shoes & accessories"]]
+		tab_list = [["tops", "Tops"], ["bottoms", "Bottoms"], ["extras", "Accessories"]]
 	if not first:
 		if not tab_list.any(func(tab): return tab[0] == _style_tab):
 			_style_tab = String(tab_list[0][0])
 		for tb in tab_list:
-			tabs.add_child(Glass.button(tb[1], func():
-				_style_tab = tb[0]
-				_style_portrait = false
-				_style_scroll_y = 0
-				open_style(false), "filled" if _style_tab == tb[0] else "gray", "small"))
-		v.add_child(tabs)
-	var body := S.vbox(10)
+			var tab := Showroom.button(tb[1], _style_switch_tab.bind(tb[0]), _style_tab == tb[0])
+			tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			tab.add_theme_font_size_override("font_size", 15)
+			tabs.add_child(tab)
+		header_rows.add_child(tabs)
+	var catalog_rows := Glass.vbox(10)
+	var catalog := Showroom.surface(catalog_rows, 12)
+	catalog.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(catalog)
+	var body := Glass.vbox(10)
 	match _style_tab:
 		"looks":
 			_style_collection(body, l)
 		"character":
 			_style_choices(body, "", HeroLook.CHARACTERS, l, "body", 2)
-		"clothes":
+			if not first and l["body"] == "b":
+				_style_choices(body, "Hairstyle", HeroLook.JULES_HAIR, l, "hairstyle", 2)
+		"tops":
 			var build_b := String(l["body"]) == "b"
 			if build_b:
-				_style_choices(body, "DRESSES", _style_list(HeroLook.DRESSES, first, l["body"]), l, "top", 2)
-			_style_choices(body, "TOP", _style_list(HeroLook.separates_for(l["body"]), first, l["body"]), l, "top", 2 if build_b else 3)
-			_style_colours(body, "GARMENT COLOUR", HeroLook.CLOTH, l, "top_col")
-			if not HeroLook.is_dress(l["top"]):
-				_style_choices(body, "BOTTOMS", _style_list(HeroLook.bottoms_for(l["body"]), first, l["body"]) if build_b else HeroLook.bottoms_for(l["body"]), l, "trousers", 3)
-				_style_colours(body, "BOTTOM COLOUR", HeroLook.TROUSERS, l, "pants_col")
+				_style_choices(body, "Dresses", _style_list(HeroLook.DRESSES, first, l["body"]), l, "top", 3)
+			_style_choices(body, "Tops", _style_list(HeroLook.separates_for(l["body"]), first, l["body"]), l, "top", 3)
+			_style_colours(catalog_rows, "Top colour", HeroLook.CLOTH, l, "top_col")
+		"bottoms":
+			var build_b := String(l["body"]) == "b"
+			if HeroLook.is_dress(l["top"]):
+				body.add_child(Glass.para("Choose a separate top to wear trousers or a skirt.", "subhead", Showroom.MUTED))
+				body.add_child(Showroom.button("Browse tops", _style_switch_tab.bind("tops")))
+			else:
+				var cuts := HeroLook.bottoms_for(l["body"])
+				_style_choices(body, "", _style_list(cuts, first, l["body"]) if build_b else cuts, l, "trousers", 3)
+				_style_colours(catalog_rows, "Bottom colour", HeroLook.TROUSERS, l, "pants_col")
 		"extras":
 			if l["body"] == "b":
 				_style_choices(body, "FOOTWEAR", _style_list(HeroLook.footwear_for(l["body"]), first, "b"), l, "footwear", 2)
@@ -2484,7 +2514,7 @@ func open_style(first := false) -> void:
 				_style_choices(body, "HAT", _style_list(HeroLook.HATS, first), l, "head", 4)
 			_style_choices(body, "EYEWEAR", _style_list(HeroLook.EYEWEAR, first), l, "eyewear", 4)
 		"outfits":
-			body.add_child(S.label("SAVED OUTFITS", 14, S.AMBER, "black"))
+			body.add_child(Glass.text("Saved outfits", "headline", Showroom.GOLD))
 			var outs: Array = e.flags.get("outfits", [])
 			if outs.is_empty():
 				body.add_child(S.label("Dress up, then save the look here to wear it again in one tap.", 16, S.MUTED))
@@ -2492,15 +2522,17 @@ func open_style(first := false) -> void:
 				var od: Dictionary = o
 				var outfit_body := String(od.get("body", l["body"]))
 				var outfit_top := HeroLook.top_for(outfit_body, String(od.get("top", "")))
-				body.add_child(_row([_fixed("%s · %s" % [HeroLook.label(HeroLook.tops_for(outfit_body), outfit_top),
-					HeroLook.label(HeroLook.SHOES, String(od.get("shoes", "")))], 300, 17, S.PAPER, "bold"), S.spacer(),
-					S.button("Wear", func(): _style_set({"trousers": "auto", "footwear": "trainers"}.merged(od, true)), true, 110)]))
-			body.add_child(S.button("Save what I'm wearing", func():
+				var action := Showroom.button("%s · %s" % [HeroLook.label(HeroLook.CHARACTERS, outfit_body), HeroLook.label(HeroLook.tops_for(outfit_body), outfit_top)],
+					func(): _style_set({"trousers": "auto", "footwear": "trainers", "hairstyle": "bun"}.merged(od, true)))
+				action.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				action.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				body.add_child(action)
+			body.add_child(Showroom.button("Save current outfit", func():
 				Wardrobe.save_outfit(e.flags, HeroLook.current(e.flags))
-				open_style(false), false, 300))
-	var sc := _scroll(body, 62.0 if first else 110.0)
+				open_style(false), false, true))
+	var sc := _scroll(body, 36.0)
 	_style_sc = sc
-	v.add_child(sc)
+	catalog_rows.add_child(sc)
 	if _style_scroll_y > 0:
 		var want_y := _style_scroll_y
 		sc.set_deferred("scroll_vertical", want_y)
@@ -2508,16 +2540,15 @@ func open_style(first := false) -> void:
 			if is_instance_valid(sc):
 				sc.scroll_vertical = want_y, CONNECT_ONE_SHOT)
 	_style_preview_controls(vp, W, ins)
-	var foot := HFlowContainer.new()
-	foot.add_theme_constant_override("h_separation", 8)
-	foot.add_theme_constant_override("v_separation", 8)
-	foot.add_child(S.spacer())
+	var foot := Glass.hbox(8)
+	v.add_child(Showroom.surface(foot, 9))
+	foot.add_child(Glass.spacer())
 	var unpaid := Wardrobe.unpaid(e.flags, l) if (shop != "" and not first) else []
 	if not unpaid.is_empty():
 		var tot := 0
 		for it in unpaid:
 			tot += Wardrobe.price(String(it))
-		foot.add_child(S.button("Buy look · %s" % EmpireData.money(float(tot)), func():
+		foot.add_child(Showroom.button("Buy look · %s" % EmpireData.money(float(tot)), func():
 			if _style_sc != null and is_instance_valid(_style_sc):
 				_style_scroll_y = _style_sc.scroll_vertical
 			var err := Wardrobe.buy(e, unpaid, shop)
@@ -2526,9 +2557,8 @@ func open_style(first := false) -> void:
 			else:
 				Sfx.play("cash", -4.0)
 				toast("Bought – it's in your wardrobe", "good")
-			open_style(false), true, 220))
-	foot.add_child(S.button("Start" if first else ("Leave" if shop != "" else "Done"), _close_style, unpaid.is_empty(), 140))
-	v.add_child(foot)
+			open_style(false), false, true))
+	foot.add_child(Showroom.button("Start" if first else ("Leave" if shop != "" else "Done"), _close_style, false, unpaid.is_empty()))
 
 
 ## The Style screen as a store (`style_shop` = a Wardrobe.STORES key) or
@@ -2536,7 +2566,7 @@ func open_style(first := false) -> void:
 var style_shop := ""
 var _style_store_name := ""
 var _style_entry := {}
-var _style_inner := 540.0  # usable width inside the Style panel
+var _style_inner := 384.0  # usable width inside the Style panel
 var _style_zoom_button: Button
 var _style_sc: ScrollContainer = null
 var _style_scroll_y := 0
@@ -2581,66 +2611,95 @@ func _safe_insets(canvas_size := Vector2.ZERO) -> Array:
 
 
 func _style_width(view_width: float) -> float:
-	return clampf(view_width * 0.43, 340.0, 560.0)
+	return clampf(view_width * 0.365, 365.0, 460.0)
+
+
+func _style_switch_tab(tab: String) -> void:
+	_style_tab = tab
+	_style_scroll_y = 0
+	open_style(false)
 
 
 func _style_preview_controls(vp: Vector2, panel_width: float, insets: Array) -> void:
-	var controls := S.hbox(8)
-	var left_span: float = vp.x - panel_width - insets[0] - insets[2] - 24.0
-	_anchor(controls, 0.0, 1.0, Vector2(insets[0] + left_span * 0.5 - 122.0, -66.0 - insets[3]), Vector2(244.0, 44.0))
-	controls.add_child(S.button("↶", func():
-		_style_orbit -= PI / 6.0
-		_style_frame(), false, 50))
-	controls.add_child(S.button("↷", func():
-		_style_orbit += PI / 6.0
-		_style_frame(), false, 50))
-	var zoom := S.button("Full body" if _style_portrait else "Close-up", func():
+	var controls := Glass.hbox(5)
+	var toolbar := Showroom.surface(controls, 7)
+	var left_span: float = vp.x - panel_width - insets[0] - insets[2] - 20.0
+	_anchor(toolbar, 0.0, 1.0, Vector2(insets[0] + left_span * 0.5 - 137.0, -66.0 - insets[3]), Vector2(274.0, 54.0))
+	controls.add_child(Showroom.button("↶", func(): _style_orbit -= PI / 7.0))
+	controls.add_child(Showroom.button("↷", func(): _style_orbit += PI / 7.0))
+	controls.add_child(Showroom.button("−", _style_change_zoom.bind(1.13)))
+	controls.add_child(Showroom.button("+", _style_change_zoom.bind(0.885)))
+	var zoom := Showroom.button("Full body" if _style_portrait else "Close-up", func():
 		_style_portrait = not _style_portrait
-		_style_frame()
-		_update_style_zoom(), false, 128)
+		_style_zoom = 1.0
+		_update_style_zoom())
+	zoom.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_style_zoom_button = zoom
 	controls.add_child(zoom)
-	_panel_root.add_child(controls)
+	_panel_root.add_child(toolbar)
+
+
+func _style_change_zoom(factor: float) -> void:
+	_style_zoom = clampf(_style_zoom * factor, 0.73, 1.26)
+
+
+func _style_viewport_resized() -> void:
+	_reflow_style.call_deferred()
+
+
+func _reflow_style() -> void:
+	if not is_instance_valid(_panel) or not game.rig.wardrobe_preview:
+		return
+	if is_instance_valid(_style_sc):
+		_style_scroll_y = _style_sc.scroll_vertical
+	open_style(_style_first)
+
+
+func _style_preview_input(event: InputEvent, catcher: Control) -> void:
+	if event is InputEventMagnifyGesture:
+		_style_change_zoom(1.0 / event.factor)
+	elif event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		_style_change_zoom(0.91 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.1)
+	elif event is InputEventScreenTouch:
+		if event.pressed:
+			_style_touch_points[event.index] = event.position
+		else:
+			_style_touch_points.erase(event.index)
+	elif event is InputEventScreenDrag:
+		if _style_touch_points.size() == 2 and _style_touch_points.has(event.index):
+			var other_index = _style_touch_points.keys().filter(func(index): return index != event.index)[0]
+			var other: Vector2 = _style_touch_points[other_index]
+			var previous: Vector2 = _style_touch_points[event.index]
+			_style_change_zoom(maxf(previous.distance_to(other), 8.0) / maxf(event.position.distance_to(other), 8.0))
+		elif _style_touch_points.size() < 2:
+			_style_orbit += event.relative.x * 0.0105
+		if _style_touch_points.has(event.index):
+			_style_touch_points[event.index] = event.position
+	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
+		_style_orbit += event.relative.x * 0.0105
+	else:
+		return
+	catcher.accept_event()
 
 
 func _style_collection(body: VBoxContainer, look: Dictionary) -> void:
-	var grid := GridContainer.new()
-	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 10)
-	var width := (_style_inner - 16.0) / 3.0
+	var grid := _style_grid(3)
+	var width := (_style_inner - 14.0) / 3.0
 	for preset in HeroLook.collection(look["body"]):
 		var selection: Dictionary = {"footwear": "trainers"}.merged(preset["look"], true)
 		var active := selection.keys().all(func(key): return look.get(key) == selection[key])
-		var card := S.button("", func(): _style_set(selection), false, width)
-		card.custom_minimum_size.y = width * 0.88
-		var box := StyleBoxFlat.new()
-		box.bg_color = Color("#2b2e38")
-		box.set_corner_radius_all(12)
-		box.set_border_width_all(2)
-		box.border_color = S.AMBER if active else Color("#3d404b")
-		for edge in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
-			box.set_content_margin(edge, 7)
-		for state in ["normal", "hover", "pressed", "disabled"]:
-			card.add_theme_stylebox_override(state, box)
-		card.add_theme_color_override("icon_disabled_color", Color.WHITE)
-		card.icon = load("res://assets/ui/hero_outfits/%s.jpg" % preset["id"]) as Texture2D
-		card.expand_icon = true
-		card.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		card.disabled = not Wardrobe.unpaid(game.empire.flags, look.merged(selection, true)).is_empty()
-		if card.disabled:
-			card.tooltip_text = "Available when you own these clothes"
-		var column := S.vbox(4)
-		column.add_child(card)
-		var label := S.label(String(preset["name"]), 16, S.PAPER, "bold")
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		column.add_child(label)
-		if card.disabled:
-			var locked := S.label("Unlock in shops", 13, S.MUTED)
-			locked.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			column.add_child(locked)
-		grid.add_child(column)
+		var locked := not Wardrobe.unpaid(game.empire.flags, look.merged(selection, true)).is_empty()
+		var path := "res://assets/ui/hero_outfits/%s.jpg" % preset["id"]
+		grid.add_child(Showroom.item(String(preset["name"]), path, width, _style_set.bind(selection), active, locked))
 	body.add_child(grid)
+
+
+func _style_grid(columns: int) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = columns
+	grid.add_theme_constant_override("h_separation", 7)
+	grid.add_theme_constant_override("v_separation", 7)
+	return grid
 
 
 ## The choices for a list: the store's stock (priced) in a store, what you
@@ -2666,7 +2725,7 @@ func open_store(store: String, display_name := "") -> void:
 	style_shop = store
 	_style_store_name = display_name
 	_style_entry = HeroLook.current(game.empire.flags).duplicate()
-	_style_tab = "clothes"
+	_style_tab = "tops"
 	_style_portrait = false
 	open_style(false)
 
@@ -2685,27 +2744,35 @@ func _style_choices(v: VBoxContainer, title: String, list: Array, l: Dictionary,
 	if list.is_empty():
 		return
 	if not title.is_empty():
-		v.add_child(S.label(title, 14, S.AMBER, "black"))
-	var g := GridContainer.new()
-	g.columns = cols
-	g.add_theme_constant_override("h_separation", 8)
-	g.add_theme_constant_override("v_separation", 8)
-	var w := (_style_inner - 8.0 * (cols - 1)) / cols
+		v.add_child(Glass.text(title, "subhead", Showroom.GOLD, "semibold"))
+	var g := _style_grid(cols)
+	var w := (_style_inner - 7.0 * (cols - 1)) / cols
+	var body := String(l["body"])
 	for it in list:
-		g.add_child(S.button(String(it[1]), func(): _style_set({key: it[0]}), String(l.get(key, "")) == it[0], w))
+		var selected: bool = l.get(key, "") == it[0]
+		var action := _style_set.bind({key: it[0]})
+		var label := String(it[1])
+		if key == "body":
+			var image := "res://assets/ui/hero_outfits/%s.jpg" % ("ade_casual" if it[0] == "a" else "jules_casual")
+			g.add_child(Showroom.item(label, image, w, action, selected))
+		elif key in ["top", "trousers", "footwear", "hairstyle"] and it[0] != "auto":
+			var image := Showroom.ART + "%s_%s_%s.jpg" % [body, key, it[0]]
+			g.add_child(Showroom.item(label, image, w, action, selected))
+		else:
+			var control := Showroom.button(label, action, selected)
+			control.custom_minimum_size.x = w
+			control.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			g.add_child(control)
 	v.add_child(g)
 
 
 func _style_colours(v: VBoxContainer, title: String, list: Array, l: Dictionary, key: String) -> void:
-	v.add_child(S.label(title, 14, S.AMBER, "black"))
-	var g := GridContainer.new()
-	g.columns = maxi(4, int((_style_inner + 8.0) / 76.0))  # 68 px swatches
-	g.add_theme_constant_override("h_separation", 8)
-	g.add_theme_constant_override("v_separation", 8)
-	var cur := String(l.get(key, ""))
+	v.add_child(Glass.text(title, "subhead", Showroom.GOLD, "semibold"))
+	var g := _style_grid(clampi(floori((_style_inner + 7.0) / 41.0), 4, 10))
+	var current := Color(String(l.get(key, "#000000")))
 	for hx in list:
-		var c := Color(String(hx))
-		g.add_child(_swatch(c, c, cur != "" and Color(cur).is_equal_approx(c), func(): _style_set({key: hx})))
+		var colour := Color(String(hx))
+		g.add_child(Showroom.swatch(colour, current.is_equal_approx(colour), _style_set.bind({key: hx})))
 	v.add_child(g)
 
 
@@ -2730,25 +2797,26 @@ func _update_style_zoom() -> void:
 		button.text = "Full body" if _style_portrait else "Close-up"
 
 
+func _process(delta: float) -> void:
+	var k := 1.0 - exp(-10.0 * delta)
+	_style_yaw_display = lerp_angle(_style_yaw_display, _style_orbit, k)
+	_style_zoom_display = lerpf(_style_zoom_display, _style_zoom, k)
+	_style_close_display = lerpf(_style_close_display, float(_style_portrait), k)
+	_style_frame()
+
+
 func _style_frame() -> void:
 	var p: Player = game.player
-	if not p.visible:
-		p.visible = true
-	var fwd: Vector3 = game.rig._facing.rotated(Vector3.UP, _style_orbit)
-	var side := fwd.cross(Vector3.UP).normalized()
+	var fwd: Vector3 = game.rig._facing.rotated(Vector3.UP, _style_yaw_display)
 	var cam: Camera3D = game.camera.cam
-	if not cam.current:
-		cam.make_current()
-	var target := p.global_position + Vector3.UP * (0.65 if _style_portrait else 0.015)
-	var eye := target + fwd * (1.03 if _style_portrait else 2.63) + Vector3.UP * (0.055 if _style_portrait else 0.21)
+	var close := _style_close_display
+	var target := p.global_position + Vector3.UP * lerpf(-0.045, 0.63, close)
+	var eye := target + fwd * lerpf(2.85, 1.00, close) * _style_zoom_display + Vector3.UP * lerpf(0.16, 0.045, close)
 	var vp := get_viewport().get_visible_rect().size
-	var panel_ratio := (_style_width(vp.x) + float(_safe_insets()[2])) / vp.x
-	cam.fov = 40.0 if _style_portrait else 47.0
+	cam.fov = lerpf(43.0, 39.0, close)
 	var half_span := eye.distance_to(target) * tan(deg_to_rad(cam.fov) * 0.5) * vp.aspect()
-	# Shift both the camera and its aim so orbit is always centred on the hero.
-	var shift := side * half_span * panel_ratio
-	cam.global_transform = Transform3D(Basis.looking_at(target - eye, Vector3.UP), eye - shift)
-	game.studio_light(true)
+	cam.h_offset = half_span * _style_panel_fraction
+	cam.global_transform = Transform3D(Basis.looking_at(target - eye, Vector3.UP), eye)
 
 
 func _close_style() -> void:

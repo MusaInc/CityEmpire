@@ -633,12 +633,14 @@ def _ade_curl_card_atlas(output, size=1024, strips=8):
             r = np.hypot(du, dv)
             ang = np.arctan2(dv, du)
             start = rng.uniform(0, math.tau)
-            sweep = rng.uniform(3.2, 4.9)
-            thick = rng.uniform(0.22, 0.36)
-            ring = np.exp(-((r - 1.0) / thick) ** 2)
-            arc = (np.mod(ang - start, math.tau) < sweep).astype(np.float32)
+            sweep = rng.uniform(2.5, 5.3)
+            thick = rng.uniform(0.20, 0.36)
+            turn = np.mod(ang - start, math.tau)
+            radius = .89 + .20 * np.sin(ang * 2 + start) + .10 * (turn / sweep)
+            ring = np.exp(-((r - radius) / thick) ** 2)
+            arc = falloff(0, .45, turn) * (1 - falloff(sweep - .53, sweep, turn))
             m = ring * arc * np.clip((0.98 - cv) / 0.18, 0.35, 1.0)
-            tone = rng.uniform(0.105, 0.205) * (0.86 + 0.24 * cv)
+            tone = rng.uniform(0.103, 0.185) * (0.86 + 0.24 * cv)
             mask = m > patch[..., 3] * 0.72
             patch[..., 0] = np.where(mask, tone * 1.12, patch[..., 0])
             patch[..., 1] = np.where(mask, tone * 0.90, patch[..., 1])
@@ -696,14 +698,12 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
     kd.balance()
 
     coverage = {}
-    crown_weight = {}
     for v in data.vertices:
         p = v.co
         ray = (p - skull).normalized()
         hit, _, _, _ = skin.ray_cast(p + ray * 0.022, -ray, 0.050)
         if hit is None:
             coverage[v.index] = 0.0
-            crown_weight[v.index] = 0.0
             continue
 
         # Seamless 95mm velvety barber taper fade around temples, above ears & occipital nape.
@@ -736,7 +736,6 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
         crown_h = (0.0010 + 0.0080 * top_dome * corner_round + 0.0028 * clump) * (cov ** 1.35) * front_flush
         lift = 0.00025 + crown_h
         v.co = hit + ray * lift
-        crown_weight[v.index] = top_dome * cov
 
     data.update()
 
@@ -746,6 +745,37 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
         for loop in data.loops:
             density.data[loop.index].uv.y = min(1.0, max(0.0, coverage.get(loop.vertex_index, 0.0)))
 
+    finish_ade_curls(shell, groom, eye, output)
+
+
+def finish_ade_curls(shell, groom, eye, output):
+    """Finish the fitted crop with irregular curl texture and a softer fade."""
+    data = shell.data
+    density = data.uv_layers['ClothFreedom']
+    edit = bmesh.new()
+    edit.from_mesh(data)
+    outline = {vertex.co.copy().freeze() for edge in edit.edges if edge.is_boundary for vertex in edge.verts}
+    edit.free()
+    edge = KDTree(len(outline))
+    for index, point in enumerate(outline):
+        edge.insert(point, index)
+    edge.balance()
+    edge_mask = np.ones(len(data.vertices), dtype=np.float32)
+    for vertex in data.vertices:
+        p = vertex.co
+        temple = smooth(eye.y + .006, eye.y - .030, p.y)
+        distance = edge.find(p)[2] if outline else .02
+        edge_fade = 1 - temple * (1 - smooth(.0008, .012, distance))
+        mottling = math.sin(p.x * 510 + p.y * 613) * math.cos(p.z * 753 - p.y * 335)
+        edge_mask[vertex.index] = edge_fade + .015 * mottling
+    coverage = np.zeros(len(data.vertices), dtype=np.float32)
+    for loop in data.loops:
+        index = loop.vertex_index
+        value = density.data[loop.index].uv.y
+        density.data[loop.index].uv.y = min(1.0, max(0.0, value ** 1.10 * edge_mask[index]))
+        coverage[index] = max(coverage[index], value)
+    data.update()
+
     # 2. Bake 1024px high-definition curly-top + velvety micro-stubble fade albedo & normal maps!
     mat = data.materials[0]
     bsdf = mat.node_tree.nodes['Principled BSDF']
@@ -753,8 +783,34 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
     size = 1024
     pos, nrm_r, used = raster_uv(shell, size, material_index=0)
     x, y, z = pos[used].T
-    c1 = np.sin(x * 460.0 + np.sin(y * 420.0 + z * 310.0) * 1.9) * np.cos(y * 440.0 - z * 360.0)
-    c2 = np.sin(x * 890.0 - z * 780.0 + y * 590.0) * np.cos(y * 820.0 + x * 690.0)
+    # Irregular curl centres in scalp space keep the pattern consistent
+    # across UV seams. The broken arcs give each clump a shaded centre.
+    q = np.stack((x, y, z), axis=1) * 195
+    q += .22 * np.sin(q[:, [1, 2, 0]] * .51 + q[:, [2, 0, 1]] * .29)
+    cell = np.floor(q)
+    nearest = np.full(len(q), np.inf)
+    delta = np.zeros_like(q)
+    shade = np.zeros(len(q))
+    for ix in (-1, 0, 1):
+        for iy in (-1, 0, 1):
+            for iz in (-1, 0, 1):
+                key = cell + (ix, iy, iz)
+                phase = key @ np.array((15.39, 67.12, 31.57))
+                jitter = np.sin(phase[:, None] + np.array((13.31, 51.27, 38.41))) * 18743.65
+                offset = q - key - (.18 + .64 * (jitter % 1))
+                distance = np.einsum('ij,ij->i', offset, offset)
+                chosen = distance < nearest
+                nearest[chosen] = distance[chosen]
+                delta[chosen] = offset[chosen]
+                shade[chosen] = jitter[chosen, 0] % 1
+    radius = np.sqrt(nearest)
+    turn = np.arctan2(delta[:, 0] + .42 * delta[:, 2], delta[:, 1] + .32 * delta[:, 2])
+    phase = turn + shade * math.tau
+    shape = .29 + .23 * shade + .082 * np.sin(2 * phase) + .067 * np.cos(phase)
+    arc = np.exp(-((radius - shape) / (.10 + .075 * shade)) ** 2)
+    arc *= falloff(-.62, .43, np.cos(phase))
+    fibre = .5 + .5 * np.sin(20 * radius - 1.6 * turn + shade * 8)
+    clusters = .5 + .5 * np.sin(x * 153 - z * 108) * np.sin(y * 194 + z * 85)
     # Realistic fine stippled barber stubble follicles in the fade zone (tiny individual hair dots!).
     st_hash = np.sin(np.floor(x * 1650.0) * 127.1 + np.floor(y * 1650.0) * 311.7 + np.floor(z * 1650.0) * 74.7)
     follicle = np.mod(np.abs(st_hash) * 43758.5453, 1.0)
@@ -771,16 +827,16 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
     t_curl = t_fade * (1.0 - in_fr_r) + falloff(lineup_zr - 0.0025, lineup_zr + 0.0040, z) * in_fr_r
 
     # Rich warm espresso-black curls on top with stronger curl-ridge contrast (readable in shade & night!)
-    curl_val = 0.115 + 0.092 * (0.5 + 0.5 * c1) + 0.058 * (0.5 + 0.5 * c2)
-    fade_val = 0.28 - 0.14 * t_curl - 0.115 * stubble_dots * (1.0 - 0.55 * t_curl)
+    curl_val = .107 + .042 * shade + .055 * arc + .015 * fibre * arc + .023 * clusters
+    fade_val = .236 - .10 * t_curl - .077 * stubble_dots * (1.0 - .48 * t_curl)
     val = fade_val * (1.0 - t_curl) + curl_val * t_curl
     col = np.full((size, size, 3), 0.13, np.float32)
-    col[used] = np.stack((val * 1.15, val * 0.90, val * 0.74), axis=-1)
+    col[used] = np.stack((val * 1.08, val * .95, val * .83), axis=-1)
     colour_node = bsdf.inputs['Base Color'].links[0].from_node
     colour_node.image = packed_image(output / 'hair_ade_crop_albedo.png', _dilate(col, used, 8))
 
     height = np.zeros(used.shape, np.float32)
-    height[used] = (0.00058 * c1 + 0.00032 * c2) * t_curl + 0.00020 * stubble_dots * (1.0 - t_curl)
+    height[used] = (.00029 * arc + .00011 * fibre * arc) * t_curl + .000075 * stubble_dots * (1 - t_curl)
     h = _dilate(height[..., None], used, 5)[..., 0]
     p_d = _dilate(pos, used, 4)
     du = np.maximum(np.linalg.norm(np.roll(p_d, 1, 1) - np.roll(p_d, -1, 1), axis=-1), 0.00035)
@@ -801,11 +857,9 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
     coil_img = _ade_curl_card_atlas(output)
     _assign_atlas(groom.data.materials[0], coil_img)
 
-    candidates = [
-        v.co.copy() for v in data.vertices
-        if coverage.get(v.index, 0.0) > 0.88
-        and v.co.z > (eye.z + 0.068 if v.co.y > eye.y - 0.034 else eye.z + 0.060)
-    ]
+    candidates = [(v.co.copy(), coverage[v.index]) for v in data.vertices
+                  if coverage[v.index] > 0.68 and v.co.z > eye.z + 0.057]
+    rng = random.Random(2741)
     rng.shuffle(candidates)
 
     gbm = bmesh.new()
@@ -814,48 +868,52 @@ def rebuild_ade_hair_realism(face, shell, groom, eyes, output):
     deform = gbm.verts.layers.deform.verify()
     head_idx = groom.vertex_groups['b_head'].index
 
-    placed = []
-    for root in candidates:
-        if len(placed) >= 520:
-            break
-        if any((root - q).length < 0.0052 for q in placed[-36:]):
+    placed = {}
+    count = 0
+    spacing = .0064
+    for root, root_density in candidates:
+        cell = tuple(math.floor(value / spacing) for value in root)
+        neighbours = (placed.get((cell[0] + i, cell[1] + j, cell[2] + k), ())
+                      for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1))
+        if any((root - other).length < spacing for bucket in neighbours for other in bucket):
             continue
-        loc, n, _, _ = cap_tree.find_nearest(root)
+        loc, normal, _, _ = cap_tree.find_nearest(root)
         if loc is None:
             continue
-        placed.append(loc)
-        rand_v = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.6, 0.6)))
-        tang = n.cross(rand_v)
-        if tang.length < 1e-4:
+        spin = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1)))
+        tangent = normal.cross(spin).normalized()
+        if tangent.length_squared < .5:
             continue
-        tang.normalize()
-        if loc.y > eye.y - 0.032 and tang.y > 0.0:
-            tang = -tang
-        side = n.cross(tang).normalized()
-        is_top = smooth(eye.z + 0.064, eye.z + 0.100, loc.z)
-        length = rng.uniform(0.0072, 0.0118) * (0.72 + 0.28 * is_top)
-        width = rng.uniform(0.0058, 0.0092) * (0.76 + 0.24 * is_top)
-        # Sculpted interlocking curl loops that break the crown silhouette naturally without confetti spikes.
-        arch = rng.uniform(0.0009, 0.0020) * (0.60 + 0.40 * is_top)
-
-        p0 = loc - n * 0.0008
-        p1 = loc + tang * (length * 0.50) + n * arch
-        p2 = loc + tang * length - n * 0.0002
-
-        rows = []
-        for k, (pc, w_sc) in enumerate(((p0, 0.90), (p1, 1.0), (p2, 0.68))):
-            v_l = gbm.verts.new(pc - side * (width * 0.5 * w_sc))
-            v_r = gbm.verts.new(pc + side * (width * 0.5 * w_sc))
-            v_l[deform][head_idx] = 1.0
-            v_r[deform][head_idx] = 1.0
-            rows.append((v_l, v_r))
+        across = normal.cross(tangent).normalized()
+        crown = smooth(eye.z + .064, eye.z + .107, loc.z)
+        taper = (.51 + .49 * smooth(.68, .99, root_density)) * (.68 + .32 * crown)
+        radius = rng.uniform(.0025, .0058) * taper
+        height = rng.uniform(.0022, .0051) * taper
+        turns = rng.uniform(.58, 1.08)
+        width = rng.uniform(.0034, .0058) * taper
         strip = rng.randrange(8)
-        for k, (a, b) in enumerate(zip(rows, rows[1:])):
-            f = gbm.faces.new((a[0], a[1], b[1], b[0]))
-            f.smooth = True
-            for loop, sx, sy in zip(f.loops, (0, 1, 1, 0), (k * 0.5, k * 0.5, (k + 1) * 0.5, (k + 1) * 0.5)):
-                loop[uv_l].uv = ((strip + 0.06 + 0.88 * sx) / 8.0, sy)
-                loop[fr_l].uv = (0.0, 0.94)
+        rows = []
+        steps = 7
+        for i in range(steps):
+            t = i / (steps - 1)
+            phase = math.tau * t * turns
+            curl_radius = radius * (1 - .24 * t)
+            coil = tangent * (math.sin(phase) * curl_radius) + across * ((1 - math.cos(phase)) * curl_radius * .72)
+            path = loc + coil + tangent * (.0016 * t) + normal * (height * math.sin(math.pi * t) - .0009)
+            span = (tangent * math.sin(phase) - across * math.cos(phase)) * width * (.72 + .28 * math.sin(math.pi * t))
+            left, right = gbm.verts.new(path - span * .5), gbm.verts.new(path + span * .5)
+            left[deform][head_idx] = right[deform][head_idx] = 1.0
+            rows.append((left, right))
+        for i, (start, end) in enumerate(zip(rows, rows[1:])):
+            face = gbm.faces.new((start[0], start[1], end[1], end[0]))
+            face.smooth = True
+            for loop, u, v in zip(face.loops, (0, 1, 1, 0), (i, i, i + 1, i + 1)):
+                loop[uv_l].uv = ((strip + .06 + .88 * u) / 8, v / (steps - 1))
+                loop[fr_l].uv = (0.0, min(.96, root_density))
+        placed.setdefault(cell, []).append(root)
+        count += 1
+        if count == 310:
+            break
 
     gbm.to_mesh(groom.data)
     gbm.free()

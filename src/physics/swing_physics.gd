@@ -393,12 +393,6 @@ static func _everyday_move(
 		turn_size
 	)
 
-	if speed > 0.8 and reverse > 0.85:
-		var reverse_brake := 14.0 + speed * 2.0
-		return v.move_toward(
-			Vector3.ZERO, reverse_brake * dt
-		)
-
 	# Walking turns remain quick; running turns carry weight.
 	var turn_rate := lerpf(
 		8.8, 4.8,
@@ -422,9 +416,11 @@ static func _everyday_move(
 		turn_size
 	)
 
-	var corner_loss := lerpf(0.12, 0.48, running)
+	var corner_loss := lerpf(0.22, 0.53, running)
 	desired *= 1.0 - corner * corner_loss
-	desired *= 1.0 - reverse * 0.65
+	var brake_turn := reverse * smoothstep(0.35, 1.10, speed)
+	desired *= 1.0 - brake_turn
+	turn_rate *= 1.0 - brake_turn
 
 	heading = heading.rotated(
 		Vector3.UP,
@@ -434,6 +430,7 @@ static func _everyday_move(
 	var deceleration := lerpf(
 		11.0, 18.0, corner
 	)
+	deceleration = lerpf(deceleration, 14.0 + speed * 2.0, brake_turn)
 
 	# Entering a building should not abruptly destroy momentum.
 	if speed > top * pace + 0.15 and turn_size < 0.45:

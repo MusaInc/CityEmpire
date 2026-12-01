@@ -22,6 +22,7 @@ from hero_tailoring import refine_wardrobe
 from jules_collection import Collection, build_jules_collection
 from jules_finish import finish_jules_collection
 from casual_fit import finish_casual_fit
+from trouser_drape import crease_ade_trousers, fit_trousers, polish_trouser_joins
 from build_b_footwear import fit_build_b_footwear
 from hero_groom import groom_hero, wound_gather
 from wardrobe_quality import (HEADPHONE_HAIRS, SKIRTS, fit_camisole_straps,
@@ -1382,6 +1383,18 @@ if identity == "jules":
         for _low in ('Lower_relaxeddenim', 'Lower_widejeans', 'Lower_fitjeans', 'Lower_track'):
             if _top in _by and _low in _by:
                 clear_layer(_by[_top], _by[_low], .010 if _top == 'Top_Coat' else .007, zmax=PANTS_TOP + .05)
+fit_trousers(rig, all_meshes, PANTS_TOP)
+polish_trouser_joins(rig, all_meshes, PANTS_TOP)
+if identity == "jules":
+    female.fit_coat_hem(_by['Top_Coat'], _by['Lower_widejeans'])
+    from jules_groom import finish_jules_grooms
+    from jules_precision import finish_jules_precision
+    from trouser_drape import fit_jules_motion_silhouette
+    fit_jules_motion_silhouette(rig, all_meshes, PANTS_TOP)
+    finish_jules_precision(all_meshes, TEX)
+    finish_jules_grooms(all_meshes, TEX)
+else:
+    crease_ade_trousers(rig, all_meshes, PANTS_TOP)
 # Retain editable meshes, original garment UVs, weights and material nodes.
 for im in bpy.data.images:
     if im.source=='FILE':im.pack()
