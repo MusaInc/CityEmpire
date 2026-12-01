@@ -1302,13 +1302,21 @@ func _pose_hems(pivots: Dictionary) -> void:
 		var depth := knee_depth.max(foot_depth * 0.83) if hem.long else knee_depth
 		var seated := 0.0
 		if hem.seated >= 0:
-			seated = smoothstep(0.19, 0.36, paired_depth)
+			seated = smoothstep(0.19, 0.36, paired_depth) * SEATED_HEM_K
 			hem.mesh.set_blend_shape_value(hem.seated, seated)
 		if hem.front_right >= 0 and hem.back_right >= 0:
 			_apply_hem_stride(hem, Vector2i(hem.front, hem.back), leg_depths[0], 1.0 - seated)
 			_apply_hem_stride(hem, Vector2i(hem.front_right, hem.back_right), leg_depths[1], 1.0 - seated)
 		else:
 			_apply_hem_stride(hem, Vector2i(hem.front, hem.back), depth, 1.0 - seated)
+
+
+## How much of the baked "Hem_Seated" shape a seated skirt takes. At full
+## strength it stood off the thighs as a rigid tent (and flipped mini skirts up
+## to show their underside); about a third lets the hem lie on the lap and
+## fall from the knees like fabric. Verified seated in all five skirt/dress
+## outfits (front, side, three-quarter).
+const SEATED_HEM_K := 0.35
 
 
 func _apply_hem_stride(hem: Dictionary, indices: Vector2i, depth: Vector2, weight: float) -> void:
