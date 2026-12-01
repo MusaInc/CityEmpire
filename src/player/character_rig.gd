@@ -3016,6 +3016,7 @@ func _align_pelvis_to_contacts() -> void:
 ## audits and the other poses read one convention.
 func _plant_gait(dt: float) -> void:
 	var g := _gait
+	var level_only := true  # every reach shortfall this frame is on level ground
 	var hips := bones["hips"] as Node3D
 	var drop := -1.0
 	var support_drop := 0.0
@@ -3026,7 +3027,17 @@ func _plant_gait(dt: float) -> void:
 		if f.planted:
 			_plant[sd] = [f.pos, f.normal, f.heading]
 			_stance_w[sd] = f.stance_u
-			drop = maxf(drop, f.out.distance_to(hip) - (LEG_LEN - 0.005))
+			var over := f.out.distance_to(hip) - (LEG_LEN - 0.005)
+			if player.everyday:
+				# On level ground an over-stretched support leg is the gait's
+				# cue to step (it lifts the foot), not a reason to squat the
+				# pelvis into a lunge; only a real change of level (kerbs,
+				# stairs, slopes) may pull the hips down further.
+				var other: Gait.Foot = g.feet["r" if sd == "l" else "l"]
+				var level := absf(f.pos.y - (other.pos.y if other.planted else other.target.y)) < 0.05
+				if not level and over > 0.0:
+					level_only = false
+			drop = maxf(drop, over)
 			if player.everyday:
 				var offset := hip - f.out
 				var lateral_sq := offset.x * offset.x + offset.z * offset.z
@@ -3043,15 +3054,31 @@ func _plant_gait(dt: float) -> void:
 				var reach := below
 				if player.everyday and g.run < 0.75:
 					reach = lerpf(below, hip.distance_to(f.out), smoothstep(0.75, 0.98, f.w) * (1.0 - g.run))
-				drop = maxf(drop, (reach - (LEG_LEN - 0.02)) * smoothstep(0.55, 0.9, f.w))
+				var swing_over := (reach - (LEG_LEN - 0.02)) * smoothstep(0.55, 0.9, f.w)
+				if absf(f.target.y - f.from_floor) >= 0.05 and swing_over > 0.0:
+					level_only = false
+				drop = maxf(drop, swing_over)
 		_toe[sd] = f.toe
 		_heel[sd] = f.heel
 		_foot_mode[sd] = f.pos if f.planted else null
 		_foot_off[sd] = Vector3.ZERO
 	var max_drop := 0.13 if player.everyday else 0.30
+	# (Walking only: a running stride legitimately sinks into each contact.)
+	level_only = level_only and player.everyday and g.run < 0.45
+	if level_only:
+		# On level ground a leg out of reach is the gait's cue to step (it
+		# lifts the foot or shortens the swing), not a reason to sink the
+		# pelvis into a lunge; only a change of level (kerbs, stairs, slopes)
+		# may pull the hips down further.
+		max_drop = 0.04
 	var want_drop := clampf(_hip_drop + drop, 0.0, max_drop) if drop > -0.5 else 0.0
 	var drop_rate := (11.0 if want_drop > _hip_drop else 7.0) if player.everyday else 20.0
 	_hip_drop = lerpf(_hip_drop, want_drop, 1.0 - exp(-drop_rate * dt))
+	if level_only:
+		# Same rule for the direct extension fix: on the level a planted
+		# foot far out to the side is released by the gait (it steps), the
+		# pelvis does not squat after it.
+		support_drop = minf(support_drop, 0.015)
 	if support_drop > 0.0:
 		# The filtered hip motion is a frame behind sudden changes in ground
 		# height or speed. Finish the last bit of extension before solving IK.

@@ -242,6 +242,16 @@ func steer(facing: Vector3, wish: Vector3, dt: float, travel_speed: float) -> Ve
 		var minimum := minf(room, 0.066)
 		if next_room < minimum:
 			step *= clampf((room - minimum) / maxf(room - next_room, 0.001), 0.0, 1.0)
+		if everyday and left.planted != right.planted:
+			# Single support: the pelvis cannot out-turn the loaded shoe by
+			# much more than the hip's rotation allows. Past ~45° of twist the
+			# body waits for the swinging foot instead of spinning the support
+			# shoe on its heel (a bounded slow-down keeps the controls live).
+			var support: Foot = left if left.planted else right
+			var twist_now := absf(support.heading.signed_angle_to(facing, Vector3.UP))
+			var twist_next := absf(support.heading.signed_angle_to(facing.rotated(Vector3.UP, step), Vector3.UP))
+			if twist_next > twist_now and twist_now > 0.78:
+				step *= clampf((1.12 - twist_now) / 0.34, 0.35, 1.0)
 
 	return facing.rotated(Vector3.UP, step).normalized()
 
@@ -424,6 +434,10 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 			var rel := a - hip
 			var back := -Vector2(rel.x, rel.z).dot(Vector2(facing.x, facing.z))
 			var reach_limit := LEG_LEN + (0.043 if flat_support else 0.024)
+			if everyday and flat_support and turn > 0.3:
+				# Mid-turn a flat support foot left behind steps sooner rather
+				# than dragging the hips down after it.
+				reach_limit = LEG_LEN + 0.018
 			var back_lim := 0.72 if everyday else 0.60
 			var lost := a.distance_to(hip) > reach_limit or atan2(back, maxf(-rel.y, 0.05)) > back_lim \
 				or Vector2(rel.x, rel.z).length() > LEG_LEN * 0.91
@@ -440,8 +454,11 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				f.from_floor = f.pos.y
 				f.from_contact = true
 				f.from_heading = f.heading
-				f.lift_toe = f.toe
-				f.pitch = -f.toe
+				# Lift with the shoe's current pitch (toes up if it is still
+				# on its heel, after a quick re-step in a hard cut) so the
+				# ankle never snaps flat in one frame.
+				f.lift_toe = f.toe - (f.heel if everyday else 0.0)
+				f.pitch = -f.lift_toe
 				f.w = 0.0
 				f.heel = 0.0
 				f.td_heel = 0.0
@@ -466,6 +483,7 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				f.rush -= dt
 				left = minf(left, f.rush)
 			left = maxf(left, dt)
+			var w_prev := f.w
 			f.w = clampf(f.w + (1.0 - f.w) * minf(dt / left, 1.0), 0.0, 1.0)
 			# Landing spot: acceleration-aware hip prediction at touchdown, plus
 			# half the stance ahead of it, out to this foot's side of the line.
@@ -530,6 +548,15 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				var adj := (1.0 - smoothstep(0.85, 0.92, f.w)) * (1.0 - exp(-12.0 * dt))
 				f.target = f.target.lerp(land, adj)
 				f.target_n = f.target_n.lerp(land_n, adj).normalized()
+			if everyday:
+				# A swing never outruns a human foot: even when the clock says
+				# the touchdown is overdue (a foot left behind by a hard cut
+				# late in its stance) the shoe's average speed through the air
+				# stays bounded. Unbounded, the ankle jumped to its landing spot
+				# – up to a metre in one frame. A foot already over its spot
+				# still lands at once.
+				var span := Vector2(f.target.x - f.from.x, f.target.z - f.from.z).length()
+				f.w = minf(f.w, w_prev + lerpf(5.0, 8.5, run) * dt / maxf(span, 1e-3))
 			# Horizontal: an ease from lift to landing with zero world speed at
 			# both ends. Relative to the moving hip that is the runner's path:
 			# the foot falls back behind as it lifts, passes under the hip
@@ -550,7 +577,10 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 			# Foot pitch: toes stay pointed after push-off, then rise smoothly to match touchdown heel angle.
 			var land_pitch := td_heel_nom if everyday else lerpf(0.3, 0.08, run)
 			f.pitch = lerpf(-f.lift_toe, land_pitch, smoothstep(0.35, 1.0, f.w))
-			f.world_k = clampf(1.0 - smoothstep(0.0, 0.16, f.w) + smoothstep(0.62, 0.95, f.w), 0.0, 1.0)
+			var world_target := clampf(1.0 - smoothstep(0.0, 0.16, f.w) + smoothstep(0.62, 0.95, f.w), 0.0, 1.0)
+			# Fading out of the world-referenced contact pitch is paced in
+			# time: an overdue swing can cover the first 16 % in one frame.
+			f.world_k = world_target if world_target > f.world_k or not everyday else move_toward(f.world_k, world_target, dt * 7.0)
 			if f.rush < INF:
 				f.world_k = 1.0
 			# Toes along the travel (a touch out), unless backing or side-stepping.
@@ -799,13 +829,18 @@ func _pivot(f: Foot, facing: Vector3, dt: float) -> void:
 			if maxf(f.toe, f.heel) < 0.10:
 				rate *= 0.52
 			step = clampf(step, -rate * dt, rate * dt)
+			# Past the anatomical ceiling the rig would have to spin the shoe
+			# flat under the shin (a skate): pivot briskly on the ball instead.
+			if absf(ang - step) > hard:
+				var catch_up := clampf(ang - signf(ang) * hard, -5.0 * dt, 5.0 * dt)
+				step = catch_up if absf(catch_up) > absf(step) else step
 		var previous_heading := f.heading
 		f.heading = f.heading.rotated(n, step).normalized()
 		if everyday:
-			var contact_offset := 0.0
-			if f.toe > f.heel and f.toe > 0.01:
-				contact_offset = BALL
-			elif f.heel > 0.01:
+			# Pivot about the loaded point: the heel during a heel strike,
+			# otherwise the ball (a flat foot turns on the ball, not the ankle).
+			var contact_offset := BALL
+			if f.heel > 0.01 and f.heel >= f.toe:
 				contact_offset = -HEEL
 			f.pos += (previous_heading - f.heading) * contact_offset
 

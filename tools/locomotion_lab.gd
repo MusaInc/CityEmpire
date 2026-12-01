@@ -22,6 +22,7 @@ var cam: Camera3D
 var out_dir := ""
 var metrics_only := false
 var hair_review := false
+var trace := false
 var _cam_off := Vector3(0.0, 0.25, 3.6)
 var _cam_pos := Vector3.ZERO
 var _cam_lerp := 0.28
@@ -62,6 +63,8 @@ func _go() -> void:
 			hair_review = true
 		elif a == "--metrics-only":
 			metrics_only = true
+		elif a == "--trace":
+			trace = true
 
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	_build_stage()
@@ -78,7 +81,7 @@ func _go() -> void:
 		for sc in scenarios:
 			var r: Dictionary = await _run_scenario(label, sc)
 			report[label][sc] = r
-			print("LOCO %-5s %-11s | slide avg %.3f max %.2f | snap %4.0f pops %3d | sink %.3f float %.3f | joints %2d | bob %.1fmm" % [
+			print("LOCO %-5s %-16s | slide avg %.3f max %.2f | snap %4.0f pops %3d | sink %.3f float %.3f | joints %2d | bob %.1fmm" % [
 				label, sc, r["slide_avg"], r["slide"], r["snap"], r["pops"],
 				r["sink"], r["float"], r["joint_bad"], r["bob_mm"]])
 
@@ -200,7 +203,25 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	_cam_lerp = 0.25
 	_look_y = 0.02
 
-	match sc:
+	if sc.begins_with("cut:"):
+		# cut:<degrees>:<stick 0..1>:<delay s>  – travel +X, then change direction
+		# by <degrees> (positive = to the left) after <delay>; the stride
+		# phase at the cut varies with the delay (sweeps cover every phase).
+		var parts := sc.split(":")
+		var deg := float(parts[1])
+		var stick := float(parts[2]) if parts.size() > 2 else 0.62
+		var delay := float(parts[3]) if parts.size() > 3 else 1.2
+		drv = _reset(Vector3(-6.0, 0.92, 0.0), Vector3.RIGHT)
+		_cam_off = Vector3(-1.8, 1.35, 3.2)
+		secs = delay + 1.6
+		var to := Vector3.RIGHT.rotated(Vector3.UP, deg_to_rad(deg))
+		events = {
+			0.1: func(): drv.move = Vector3.RIGHT * stick,
+			delay: func(): drv.move = to * stick,
+		}
+	match "" if sc.begins_with("cut:") else sc:
+		"":
+			pass
 		"idle":
 			drv = _reset(Vector3(0.0, 0.92, 0.0), Vector3.BACK)
 			_cam_off = Vector3(0.85, 0.12, 2.35)
@@ -287,6 +308,7 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	await get_tree().process_frame
 
 	var meter := MotionAudit.Meter.new(rig, player, get_tree().root.get_world_3d().direct_space_state)
+	meter.trace = trace
 	var frame_dir := "%s/%s_%s" % [out_dir, label, sc]
 	if not metrics_only:
 		DirAccess.make_dir_recursive_absolute(frame_dir)
@@ -298,6 +320,18 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	_cam_pos = player.global_position + _cam_off
 	var spring_peaks := {}
 	var spring_signals := {}
+	var cut_to := Vector3.ZERO
+	var cut_at := -1.0
+	var turn_time := -1.0
+	var td_seen := -1
+	var td_prev := Vector3.INF
+	var step_max := 0.0
+	var steps_log := []
+	var drop_max := 0.0
+	if sc.begins_with("cut:"):
+		var cp := sc.split(":")
+		cut_to = Vector3.RIGHT.rotated(Vector3.UP, deg_to_rad(float(cp[1])))
+		cut_at = float(cp[3]) if cp.size() > 3 else 1.2
 	if hair_review:
 		for spring: DMWBWiggleRotationModifier3D in rig._direct_groom.get("springs", []):
 			if not spring.active:
@@ -323,6 +357,35 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 		var dt: float = player.get_process_delta_time()
 		t += dt
 		meter.sample(t, dt)
+		if t > 0.6:
+			var gt = rig._gait
+			drop_max = maxf(drop_max, rig._hip_drop)
+			if gt.touchdowns != td_seen:
+				if td_seen >= 0 and td_prev != Vector3.INF:
+					var sl := Vector2(gt.last_touchdown.x - td_prev.x, gt.last_touchdown.z - td_prev.z).length()
+					step_max = maxf(step_max, sl)
+					steps_log.append("%.2f@%.2f(v%.1f)" % [sl, t, player.speed()])
+				td_prev = gt.last_touchdown
+				td_seen = gt.touchdowns
+		if cut_at >= 0.0 and t > cut_at and turn_time < 0.0:
+			var fc: Vector3 = rig._facing
+			if absf(rad_to_deg(Vector2(fc.x, fc.z).angle_to(Vector2(cut_to.x, cut_to.z)))) < 15.0:
+				turn_time = t - cut_at
+		if trace:
+			var g = rig._gait
+			for sd in ["l", "r"]:
+				var gf = g.feet[sd]
+				var ank: Vector3 = (rig.bones["foot_" + sd] as Node3D).global_position
+				var hp: Vector3 = (rig.bones["thigh_" + sd] as Node3D).global_position
+				var fbz: Vector3 = -(rig.bones["foot_" + sd] as Node3D).global_basis.orthonormalized().z
+				if sd == "l":
+					print("  D%.2f drop %.3f hipsY %.3f crouch? loco %.2f" % [t, rig._hip_drop, (rig.bones["hips"] as Node3D).position.y, rig._loco])
+				print("  R%.2f %s ank-out %.3f hip-out %.3f hip-ank %.3f footfwd %s yaw-vs-heading %.1f°" % [t, sd, ank.distance_to(gf.out), hp.distance_to(gf.out), hp.distance_to(ank),
+					fbz.snapped(Vector3.ONE * 0.01), rad_to_deg(Vector2(fbz.x, fbz.z).angle_to(Vector2(gf.heading.x, gf.heading.z)))])
+				print("  T%.2f %s planted %s w %.2f rush %.2f due %s pos %s cur %s out %s tgt %s turn %.2f req %.2f mv %s hd %s toe %.2f heel %.2f pitch %.2f wk %.2f" % [t, sd, gf.planted, gf.w,
+					gf.rush if gf.rush < 1e9 else -1.0, gf.due, gf.pos.snapped(Vector3.ONE * 0.01), gf.cur.snapped(Vector3.ONE * 0.01),
+					gf.out.snapped(Vector3.ONE * 0.01), gf.target.snapped(Vector3.ONE * 0.01), g.turn, g.turn_request, g.moving,
+					gf.heading.snapped(Vector3.ONE * 0.01), gf.toe, gf.heel, gf.pitch, gf.world_k])
 		if t > 0.5:
 			var hy: float = (rig.bones["hips"] as Node3D).position.y
 			hip_y_min = minf(hip_y_min, hy)
@@ -341,6 +404,11 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	var res := meter.result()
 	res["bob_mm"] = snappedf((hip_y_max - hip_y_min) * 1000.0 if hip_y_max > hip_y_min else 0.0, 0.1)
 	res["frames"] = frame_i
+	res["turn_time"] = snappedf(turn_time, 0.001)
+	res["step_max"] = snappedf(step_max, 0.001)
+	res["drop_max"] = snappedf(drop_max, 0.001)
+	if trace:
+		print("STEPS ", " ".join(steps_log))
 	if hair_review:
 		res["direct_hair_peak_deg"] = spring_peaks
 		for spring in spring_signals:
