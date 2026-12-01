@@ -3,7 +3,8 @@ playable character GLB (body, face, all outfits, footwear, accessories; base
 positions, normals and every morph target), so garments keep their exact fit
 over the corrected body. Joints, skin weights, UVs and topology are untouched.
 
-    python tools/blender/final_figure.py assets/models/character_b.glb out.glb --hero jules
+    python tools/blender/final_figure.py <src character_b.glb> assets/models/character_b.glb --hero jules
+    python tools/blender/final_figure.py <src character.glb> assets/models/character.glb --hero ade
 
 Operates on the GLB directly (numpy), like refine_photographic_heads.py, so
 the photographic heads, groom and wardrobe bakes are preserved byte-for-byte
@@ -58,7 +59,24 @@ def jules_warp(p):
     return out
 
 
-WARPS = {"jules": jules_warp}
+def ade_coat_warp(p):
+    """Ade's overcoat sat 4-13 mm off the trousers over the hips and thighs (and
+    under them in places), so any stance or stride pushed the trouser legs out
+    through the coat's sides and vents. Give the skirt of the coat real ease:
+    radially out from the body axis, nothing above the waist, full below the
+    hips, a little more toward the hem so it hangs rather than hugs."""
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    axis_z = -0.02
+    r = np.maximum(np.hypot(x, z - axis_z), 1e-6)
+    ease = 0.016 * (1.0 - smooth(0.96, 1.08, y)) + 0.006 * (1.0 - smooth(0.66, 0.86, y))
+    out = p.copy()
+    out[:, 0] += x / r * ease
+    out[:, 2] += (z - axis_z) / r * ease
+    return out
+
+
+# hero -> (warp, mesh-name filter or None for every mesh)
+WARPS = {"jules": (jules_warp, None), "ade": (ade_coat_warp, ("Top_Coat",))}
 
 
 def jacobian_normals(warp, pts, normals, eps=1e-4):
@@ -75,15 +93,18 @@ def jacobian_normals(warp, pts, normals, eps=1e-4):
 
 
 def apply(src, dst, hero):
-    warp = WARPS[hero]
+    warp, only = WARPS[hero]
     doc, binary = load_glb(Path(src))
+    names = {n["mesh"]: n.get("name", "") for n in doc["nodes"] if "mesh" in n}
     for node in doc["nodes"]:
         if "mesh" in node:
             assert not any(k in node for k in ("translation", "rotation", "scale", "matrix")), node["name"]
     seen = set()
     moved = 0
     peak = 0.0
-    for mesh in doc["meshes"]:
+    for mi, mesh in enumerate(doc["meshes"]):
+        if only and names.get(mi) not in only:
+            continue
         for prim in mesh["primitives"]:
             a = prim["attributes"]
             if a["POSITION"] in seen:
