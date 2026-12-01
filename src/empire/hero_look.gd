@@ -3,6 +3,7 @@ extends RefCounted
 ## WorldState's two fixed player identities. Keep the saved body IDs
 ## and wardrobe keys so older saves can be read without a version bump.
 const CHARACTERS := [["a", "Ade"], ["b", "Jules"]]
+const JULES_HAIR := [["bun", "Gathered Bun"], ["ponytail", "Sleek Ponytail"], ["loosebun", "Loose Bun"], ["shoulder", "Shoulder Length"]]
 const IDENTITIES := {"a": "hero_ade", "b": "hero_jules"}
 const TOPS := [["top_tee", "T-Shirt"], ["top_polo", "Polo"], ["top_shirt", "Shirt"], ["top_linen", "Linen Camp Shirt"],
 	["top_jumper", "Jumper"], ["top_qzip", "Quarter-Zip Knit"], ["top_hoodie", "Hoodie"], ["top_long", "Base Layer"],
@@ -20,7 +21,7 @@ const FASHION_TOPS := [["top_fashion_ribcrop", "Cropped Rib Cardigan"], ["top_fa
 const DRESSES := [["top_fashion_cowldress", "Satin Slit Gown"], ["top_fashion_fitteddress", "Fitted Cocktail Dress"],
 	["top_fashion_loosedress", "Draped Midi Dress"], ["top_fashion_onedress", "One-Shoulder Dress"]]
 const FASHION_BOTTOMS := [["relaxeddenim", "Relaxed Denim"], ["fitjeans", "High-Waisted Jeans"],
-	["widejeans", "Wide-Leg Jeans"], ["chinos", "Tailored Trousers"], ["utilitymini", "Utility Mini"],
+	["widejeans", "Wide-Leg Jeans"], ["chinos", "Tailored Trousers"], ["cargo", "Cargo Trousers"], ["joggers", "Joggers"], ["utilitymini", "Utility Mini"],
 	["beltedmini", "Belted Mini"], ["midiskirt", "Midi Skirt"], ["tailoredshorts", "Tailored Shorts"],
 	["leggings", "Active Leggings"], ["sprintshorts", "Training Shorts"], ["track", "Track Pants"]]
 const FOOTWEAR := [["streettrainers", "Low Trainers"], ["highstreet", "High Tops"],
@@ -111,7 +112,7 @@ static func is_dress(id: String) -> bool:
 
 
 const DEFAULT := {"body": "a", "top": "top_polo", "top_col": "#3f6db3",
-	"trousers": "auto", "pants_col": "#3b3f46", "shoes": "shoes_classic", "footwear": "trainers", "head": "head_bare", "eyewear": "face_none", "accessory": "none"}
+	"trousers": "auto", "pants_col": "#3b3f46", "shoes": "shoes_classic", "footwear": "trainers", "head": "head_bare", "eyewear": "face_none", "accessory": "none", "hairstyle": "bun"}
 
 
 static func current(flags: Dictionary) -> Dictionary:
@@ -152,6 +153,8 @@ static func current(flags: Dictionary) -> Dictionary:
 			"top_coat": ["relaxeddenim", "pumps"],
 		}
 		d["head"] = "head_bare"
+		if not JULES_HAIR.any(func(style): return style[0] == d["hairstyle"]):
+			d["hairstyle"] = "bun"
 		var pairing: Array = defaults.get(d["top"], ["relaxeddenim", "streettrainers"])
 		if not bottoms_for(body).any(func(piece): return piece[0] == d["trousers"]):
 			d["trousers"] = pairing[0]
@@ -165,6 +168,7 @@ static func current(flags: Dictionary) -> Dictionary:
 		if not footwear_for(body).any(func(piece): return piece[0] == d["footwear"]):
 			d["footwear"] = "trainers"
 		d["accessory"] = "none"
+		d["hairstyle"] = "bun"
 	return d
 
 
@@ -197,6 +201,8 @@ static func build(selection: Dictionary) -> Dictionary:
 		"hero": IDENTITIES[body], "hair": "hair_natural", "pants": "pants_navy",
 		"shoes": l["shoes"], "suit": "sky"})
 	look["body"] = body
+	if body == "b":
+		look["hair_style"] = l["hairstyle"]
 	look["top"] = top.trim_prefix("top_")
 	look["accessory"] = l["accessory"]
 	look["suit"] = Color(String(l.get("top_col", DEFAULT["top_col"])))

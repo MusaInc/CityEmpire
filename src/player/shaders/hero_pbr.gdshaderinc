@@ -11,6 +11,19 @@ uniform sampler2D roughness_map : filter_linear_mipmap, hint_default_white;
 uniform float roughness = 0.8;
 uniform float metallic = 0.0;
 uniform float hair_fibres = 0.0;
+#if defined(HAIR_CARDS) || defined(HAIR_SCALP)
+uniform float hair_shadow_fill = 0.022;
+#endif
+#ifdef EYE
+uniform vec2 eye_gaze = vec2(0.0);
+#endif
+#ifdef SKIN
+uniform float skin_matte_floor = 0.62;
+uniform vec3 skin_scatter = vec3(0.42, 0.14, 0.062);
+#endif
+#ifdef HAIR_CARDS
+uniform float hair_highlight_softness = 0.0;
+#endif
 uniform float surface_definition = 0.0;
 #ifdef HAIR_SCALP
 uniform vec3 scalp_tint = vec3(0.09, 0.035, 0.02);
@@ -66,25 +79,31 @@ void fragment() {
     float r_raw = length(eye_uv_raw);
     float cornea_mask = 1.0 - smoothstep(0.42, 0.52, r_raw);
     vec2 view_ts = vec2(dot(VIEW, TANGENT), -dot(VIEW, BINORMAL));
-    vec2 eye_uv = eye_uv_raw - view_ts * (0.048 * cornea_mask);
+    vec2 eye_uv = eye_uv_raw - eye_gaze - view_ts * (0.021 * cornea_mask);
     float radius = length(eye_uv);
-    float iris = 1.0 - smoothstep(0.450, 0.495, radius);
+    float iris = 1.0 - smoothstep(0.428, 0.493, radius);
     // Deep, lifelike iris: soft dark limbal ring, warm lower-iris refraction caustic, deep jet-black pupil.
     float limbal = smoothstep(0.32, 0.475, radius) * iris;
-    float pupil = 1.0 - smoothstep(0.178, 0.215, radius);
+    float pupil = 1.0 - smoothstep(0.162, 0.198, radius);
     float corner_ao = mix(1.0, 0.68, smoothstep(0.54, 0.94, r_raw));
     float caustic = smoothstep(-0.02, 0.38, eye_uv.y) * smoothstep(0.20, 0.33, radius) * (1.0 - smoothstep(0.35, 0.47, radius)) * iris;
-    vec2 sample_uv = clamp(eye_uv * 0.5 + 0.5, vec2(0.002), vec2(0.998));
+    float iris_ring = mix(0.218, 0.486, clamp((radius - 0.164) / 0.322, 0.0, 1.0));
+    vec2 iris_direction = eye_uv / max(radius, 0.001);
+    vec2 sample_uv = clamp(0.5 + iris_direction * iris_ring * 0.5, vec2(0.002), vec2(0.998));
     vec3 iris_tex = texture(albedo_map, sample_uv).rgb;
-    vec3 iris_base = iris_tex * base_color.rgb * tint * 1.32;
-    iris_base *= mix(1.0, 1.08 - 0.54 * limbal, iris * (1.0 - pupil));
-    iris_base += tint * vec3(0.42, 0.24, 0.09) * caustic * (1.0 - pupil);
-    vec3 sclera_base = sample_color.rgb * base_color.rgb * vec3(0.99, 0.96, 0.935);
+    vec3 iris_base = mix(iris_tex, vec3(dot(iris_tex, vec3(0.24, 0.62, 0.14))), 0.18)
+        * base_color.rgb * tint * 1.32;
+    iris_base *= mix(1.0, 1.03 - 0.36 * limbal, iris * (1.0 - pupil));
+    iris_base += tint * vec3(0.12, 0.072, 0.035) * caustic * (1.0 - pupil);
+    // Keep the sclera sampling beyond the iris when gaze shifts the front pattern.
+    vec2 sclera_direction = eye_uv_raw / max(r_raw, 0.001);
+    vec2 sclera_uv = clamp(0.5 + 0.5 * sclera_direction * max(r_raw, 0.57), vec2(0.004), vec2(0.996));
+    vec3 sclera_base = texture(albedo_map, sclera_uv).rgb * base_color.rgb * vec3(0.91, 0.85, 0.80);
     vec3 eye_albedo = mix(sclera_base, iris_base, iris);
     // Deep recessed jet-black pupil.
     eye_albedo = mix(eye_albedo, vec3(0.003, 0.003, 0.004), pupil);
     // Natural upper-eyelid cast shadow grounding the eyeball inside the socket without dimming the iris.
-    float lid_ao = mix(0.46, 1.0, smoothstep(0.16, 0.54, UV.y));
+    float lid_ao = mix(0.52, 1.0, smoothstep(0.16, 0.53, UV.y));
     ALBEDO = eye_albedo * lid_ao * corner_ao;
 #else
     ALBEDO = sample_color.rgb * base_color.rgb * outfit_tint;
@@ -101,7 +120,9 @@ void fragment() {
 #endif
 #ifdef HAIR_CARDS
     ALPHA = sample_color.a * mask;
-    ALPHA_SCISSOR_THRESHOLD = mix(0.30, 0.24, surface_definition);
+    ALPHA_SCISSOR_THRESHOLD = mix(0.33, 0.27, surface_definition);
+    ALPHA_ANTIALIASING_EDGE = 0.14;
+    ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(albedo_map, 0));
     // Subtle natural root-to-tip dimensional warmth (never over-bright grey plastic strips!).
     ALBEDO *= mix(vec3(0.82, 0.78, 0.74), vec3(1.10, 1.04, 0.98), smoothstep(0.08, 0.86, UV.y));
 #else
@@ -119,31 +140,32 @@ void fragment() {
     float skin_ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
     float skin_fres = pow(max(1.0 - skin_ndv, 0.0001), 3.6);
     SPECULAR = mix(mix(0.21, 0.24, surface_definition), 0.52, wet_k * 0.7);
-    ROUGHNESS = max(ROUGHNESS, mix(0.62, 0.30, wet_k));   // dry skin is never glossy
+    ROUGHNESS = max(ROUGHNESS, mix(skin_matte_floor, 0.30, wet_k));   // dry skin is never glossy
     CLEARCOAT = wet_k * 0.42;
     CLEARCOAT_ROUGHNESS = mix(0.22, 0.09, wet_k);
     ALBEDO = ALBEDO * vec3(1.01, 0.995, 0.98) * (1.0 - 0.05 * wet_k) + ALBEDO * vec3(0.052, 0.038, 0.030) * skin_fres;
-    BACKLIGHT = ALBEDO * vec3(0.42, 0.14, 0.062);
+    BACKLIGHT = ALBEDO * skin_scatter;
     EMISSION += ALBEDO * mix(0.006, 0.004, night);   // (0.02 flattened the shading into plastic)
 #elif defined(EYE)
     // Wet dome cornea with crisp twin catchlights + subtle lower-meniscus moisture sheen.
-    SPECULAR = mix(0.36, 0.72, iris);
+    SPECULAR = mix(0.28, 0.47, iris);
     RIM = 0.0;
-    ROUGHNESS = mix(0.11, 0.032, iris);
-    CLEARCOAT = 0.75;
-    CLEARCOAT_ROUGHNESS = 0.025;
+    ROUGHNESS = mix(0.24, 0.105, iris);
+    CLEARCOAT = 0.24;
+    CLEARCOAT_ROUGHNESS = 0.095;
     float catch_primary = exp(-dot(eye_uv_raw - vec2(-0.16, -0.14), eye_uv_raw - vec2(-0.16, -0.14)) / 0.0014);
     float catch_soft = exp(-dot(eye_uv_raw - vec2(0.15, 0.15), eye_uv_raw - vec2(0.15, 0.15)) / 0.0042) * 0.20;
     float catch_mask = smoothstep(0.18, 0.36, UV.y) * (1.0 - night * 0.55);
-    EMISSION += vec3(1.0, 0.98, 0.95) * (catch_primary * 0.72 + catch_soft * 0.22) * catch_mask;
+    EMISSION += vec3(1.0, 0.98, 0.95) * (catch_primary * 0.15 + catch_soft * 0.045) * catch_mask;
 #elif defined(HAIR_CARDS)
     float hair_ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
     float hair_fres = pow(max(1.0 - hair_ndv, 0.0001), 3.0);
     // Natural non-plastic hair card sheen: warm tinted anisotropic highlight + readable shadow-side strands.
-    SPECULAR = mix(0.11, 0.17, hair_fibres);
-    ROUGHNESS = mix(0.70, clamp(mix(0.64, 0.54, UV.y), 0.52, 0.68), hair_fibres);
+    SPECULAR = mix(0.11, 0.17, hair_fibres) * mix(1.0, 0.72, hair_highlight_softness);
+    float strand_roughness = mix(0.70, clamp(mix(0.64, 0.54, UV.y), 0.52, 0.68), hair_fibres);
+    ROUGHNESS = mix(strand_roughness, 0.75, hair_highlight_softness);
     BACKLIGHT = ALBEDO * vec3(0.34, 0.24, 0.16);
-    EMISSION += ALBEDO * (0.022 + 0.032 * hair_fres) * mix(1.0, 0.68, night);
+    EMISSION += ALBEDO * (hair_shadow_fill + 0.032 * hair_fres) * mix(1.0, 0.68, night);
     ANISOTROPY = max(0.36, hair_fibres * 0.58);
     ANISOTROPY_FLOW = vec2(0.0, 1.0);
 #elif defined(HAIR_SCALP)
@@ -153,7 +175,7 @@ void fragment() {
     SPECULAR = 0.095;
     ROUGHNESS = max(ROUGHNESS, 0.66);
     BACKLIGHT = ALBEDO * vec3(0.28, 0.20, 0.14);
-    EMISSION += ALBEDO * (0.022 + 0.028 * scalp_fres) * mix(1.0, 0.68, night);
+    EMISSION += ALBEDO * (hair_shadow_fill + 0.028 * scalp_fres) * mix(1.0, 0.68, night);
 #else
     // Fabric-specific cloth PBR: matte cotton/linen/denim, plush knitwear grazing fuzz,
     // technical sportswear semi-matte sheen, supple leather grain highlight, or satin lustre.
@@ -161,7 +183,7 @@ void fragment() {
     float cloth_sheen = pow(max(1.0 - ndv, 0.0001), 3.6) * (1.0 - wetness * 0.55) * (1.0 - metallic);
     float is_silk = (1.0 - smoothstep(0.44, 0.58, surface_roughness)) * (1.0 - metallic);
     ALBEDO += ALBEDO * fabric_sheen * cloth_sheen + vec3(0.008) * cloth_sheen + ALBEDO * 0.05 * cloth_sheen * is_silk;
-    SPECULAR = mix(max(fabric_spec, mix(0.13, 0.30, is_silk)), 0.72, metallic);
+    SPECULAR = mix(mix(fabric_spec, max(fabric_spec, 0.30), is_silk), 0.72, metallic);
     ROUGHNESS = mix(max(ROUGHNESS, roughness_floor), ROUGHNESS, max(is_silk, metallic));
     if (fabric_clearcoat > 0.01 && metallic < 0.15) {
         CLEARCOAT = fabric_clearcoat;
@@ -184,10 +206,12 @@ void fragment() {
     RIM = rim_strength * (1.0 + 0.35 * night);
 #endif
     RIM_TINT = 0.4;
+#ifndef EYE
     if (FRONT_FACING) {
         float edge = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
         EMISSION += vec3(0.55, 0.68, 0.9) * edge * night_edge * night;
     }
+#endif
 #ifdef SKIN
     AO = mix(0.42, 1.0, texture(ao_map, UV).r);
     AO_LIGHT_AFFECT = mix(0.05, 0.24, surface_definition);

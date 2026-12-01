@@ -27,7 +27,7 @@ const PRICES := {
 const JULES_STOCK := {
 	"clothes_everyday": ["top_fashion_zipcrop", "top_fashion_tank", "top_fashion_jacket", "top_fashion_pullover",
 		"utilitymini", "fitjeans", "widejeans", "leggings", "tailoredshorts", "highstreet", "sandals", "street",
-		"top_oversize", "top_track", "track", "top_fashion_crossbra", "sprintshorts"],
+		"top_oversize", "top_track", "track", "cargo", "joggers", "top_fashion_crossbra", "sprintshorts"],
 	"clothes_premium": ["top_fashion_tailoredknit", "top_fashion_blouse", "top_fashion_squareneck", "top_fashion_vest",
 		"top_fashion_moto", "top_fashion_racer", "beltedmini", "midiskirt", "chinos", "pumps", "boots", "office",
 		"top_coat", "top_fashion_cowldress", "top_fashion_fitteddress", "top_fashion_loosedress", "top_fashion_onedress",
@@ -127,6 +127,7 @@ static func save_outfit(flags: Dictionary, look: Dictionary) -> void:
 		"footwear": look.get("footwear", "trainers")}
 	for k in ["top", "top_col", "pants_col", "shoes", "head", "eyewear", "accessory"]:
 		keep[k] = look.get(k, "")
+	keep["hairstyle"] = look.get("hairstyle", "bun")
 	outs.push_front(keep)
 	while outs.size() > 6:
 		outs.pop_back()

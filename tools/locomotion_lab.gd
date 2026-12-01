@@ -1,4 +1,4 @@
-extends SceneTree
+extends Node
 ## WorldState Locomotion Lab: captures gameplay-faithful everyday locomotion
 ## videos, contact sheets, and biomechanical metrics for both Ade and Jules
 ## across flat ground, slopes, stairs, kerbs, turns, starts/stops, circles,
@@ -6,8 +6,8 @@ extends SceneTree
 ##
 ## Usage:
 ##   xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" godot --rendering-method mobile \
-##     --resolution 640x480 --fixed-fps 30 -s res://tools/locomotion_lab.gd -- \
-##     <out_dir> [--body=a|b|both] [--scenarios=walk,sprint,...] [--metrics-only]
+##     --resolution 640x480 --fixed-fps 30 res://tools/locomotion_lab.tscn -- \
+##     <out_dir> [--body=a|b|both] [--scenarios=walk,sprint,...] [--metrics-only] [--hair-review] [--no-msaa]
 
 const MotionAudit := preload("res://tools/motion_audit_core.gd")
 
@@ -21,10 +21,13 @@ var rig: CharacterRig
 var cam: Camera3D
 var out_dir := ""
 var metrics_only := false
+var hair_review := false
 var _cam_off := Vector3(0.0, 0.25, 3.6)
 var _cam_pos := Vector3.ZERO
 var _cam_lerp := 0.28
 var _look_y := 0.05
+
+@onready var root := get_tree().root
 
 
 class ScriptDriver:
@@ -39,12 +42,14 @@ class ScriptDriver:
 		return {"move": move, "aim": Vector3.FORWARD, "grapple": false, "reel": 0.0, "jump": j}
 
 
-func _initialize() -> void:
+func _ready() -> void:
 	_go.call_deferred()
 
 
 func _go() -> void:
 	var args := OS.get_cmdline_user_args()
+	if "--no-msaa" in args:
+		root.msaa_3d = Viewport.MSAA_DISABLED
 	out_dir = args[0] if args.size() > 0 else "/tmp/ws_locomotion_lab"
 	var body_arg := "both"
 	var scenarios: Array = ALL_SCENARIOS.duplicate()
@@ -53,20 +58,22 @@ func _go() -> void:
 			body_arg = a.substr(7)
 		elif a.begins_with("--scenarios="):
 			scenarios = Array(a.substr(12).split(","))
+		elif a == "--hair-review":
+			hair_review = true
 		elif a == "--metrics-only":
 			metrics_only = true
 
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	_build_stage()
-	await physics_frame
+	await get_tree().physics_frame
 
 	var bodies: Array = ["a", "b"] if body_arg == "both" else [body_arg]
 	var report := {}
 	for body in bodies:
 		var label := "ade" if body == "a" else "jules"
 		_apply_hero(body)
-		await process_frame
-		await process_frame
+		await get_tree().process_frame
+		await get_tree().process_frame
 		report[label] = {}
 		for sc in scenarios:
 			var r: Dictionary = await _run_scenario(label, sc)
@@ -80,7 +87,7 @@ func _go() -> void:
 		f.store_string(JSON.stringify(report, "  "))
 		f.close()
 	print("LOCOMOTION_LAB_DONE %s" % out_dir)
-	quit()
+	get_tree().quit()
 
 
 func _build_stage() -> void:
@@ -168,7 +175,9 @@ func _apply_hero(body: String) -> void:
 		sel["top"] = "top_fashion_ribcrop"
 		sel["trousers"] = "relaxeddenim"
 		sel["footwear"] = "streettrainers"
-		sel["top_col"] = "#d9cbb9"
+		sel["top_col"] = "#5091d8" if hair_review else "#d9cbb9"
+		if hair_review:
+			sel["hairstyle"] = "ponytail"
 		sel["pants_col"] = "#365172"
 		sel["shoes"] = "shoes_classic"
 	rig.apply_look(HeroLook.build(sel))
@@ -269,10 +278,17 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 			push_error("Unknown scenario: " + sc)
 			return {}
 
-	await physics_frame
-	await process_frame
+	if hair_review:
+		var direction := Vector3.RIGHT
+		if sc == "turns":
+			direction = Vector3(1.0, 0.0, -0.5).normalized()
+		_cam_off = -direction * 0.90 + Vector3.BACK * 1.15 + Vector3.UP * 0.46
+		_look_y = 0.50
+		cam.fov = 43.0
+	await get_tree().physics_frame
+	await get_tree().process_frame
 
-	var meter := MotionAudit.Meter.new(rig, player, get_root().get_world_3d().direct_space_state)
+	var meter := MotionAudit.Meter.new(rig, player, get_tree().root.get_world_3d().direct_space_state)
 	var frame_dir := "%s/%s_%s" % [out_dir, label, sc]
 	if not metrics_only:
 		DirAccess.make_dir_recursive_absolute(frame_dir)
@@ -281,8 +297,8 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	var frame_i := 0
 	var hip_y_min := INF
 	var hip_y_max := -INF
-	var dt_step := 1.0 / 30.0
 	_cam_pos = player.global_position + _cam_off
+	var pony_motion_peak := 0.0
 
 	while t < secs:
 		for at in events.keys():
@@ -295,6 +311,8 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 		var dt: float = player.get_process_delta_time()
 		t += dt
 		meter.sample(t, dt)
+		if hair_review:
+			pony_motion_peak = maxf(pony_motion_peak, rad_to_deg(rig._pony_angles.length()))
 		if t > 0.5:
 			var hy: float = (rig.bones["hips"] as Node3D).position.y
 			hip_y_min = minf(hip_y_min, hy)
@@ -307,10 +325,12 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 
 		if not metrics_only:
 			await RenderingServer.frame_post_draw
-			get_root().get_texture().get_image().save_png("%s/f_%04d.png" % [frame_dir, frame_i])
+			get_tree().root.get_texture().get_image().save_png("%s/f_%04d.png" % [frame_dir, frame_i])
 		frame_i += 1
 
 	var res := meter.result()
 	res["bob_mm"] = snappedf((hip_y_max - hip_y_min) * 1000.0 if hip_y_max > hip_y_min else 0.0, 0.1)
 	res["frames"] = frame_i
+	if hair_review:
+		res["pony_motion_peak_deg"] = pony_motion_peak
 	return res

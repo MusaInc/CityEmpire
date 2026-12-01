@@ -8,7 +8,10 @@ def playable_mesh(name, body):
     if name.startswith(('Hair_', 'Groom_')):
         _, style, face = name.split('_', 2)
         # Hats use their fitted under-cap hair geometry automatically.
-        return face == identity and style in {silhouette, 'buzz', 'crop'}
+        styles = {silhouette, 'buzz', 'crop'}
+        if body == 'b':
+            styles.update(('ponytail', 'loosebun', 'shoulder'))
+        return face == identity and style in styles
     if name.startswith('Acc_'):
         return name.endswith('_' + identity)
     return not name.startswith('Build ')

@@ -119,7 +119,14 @@ var _moving_hems: Array[Dictionary] = []
 var _upper_arm_length := 0.29
 var _forearm_length := 0.26
 var _cloth_materials: Array[ShaderMaterial] = []
+var _loose_hair_material: ShaderMaterial
+var _hair_head := Vector3.ZERO
+var _hair_drive := Vector3.ZERO
+var _hair_sway := Vector3.ZERO
+var _hair_sway_velocity := Vector3.ZERO
 var _face_mesh: MeshInstance3D
+var _eye_material: ShaderMaterial
+var _eye_gaze := Vector2.ZERO
 var _blink_index := -1
 var _smile_index := -1
 var _focus_index := -1
@@ -145,6 +152,12 @@ var _angvel := {}   # bone -> Vector3 (angular velocity, parent space)
 var _body_basis := Basis()
 var _facing := Vector3.FORWARD
 var _prev_vel := Vector3.ZERO
+const PONY_BONES := [&"b_pony_base", &"b_pony_mid", &"b_pony_tip"]
+var _pony_indices := PackedInt32Array()
+var _pony_mesh: MeshInstance3D
+var _pony_turn := Vector3.ZERO
+var _pony_angles := Vector3.ZERO
+var _pony_velocity := Vector3.ZERO
 var _accel := Vector3.ZERO
 var _yaw_rate := 0.0
 var _prev_facing_angle := 0.0
@@ -383,17 +396,38 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			continue
 		var material := ShaderMaterial.new()
 		var name_key := source.resource_name
+		if name_key.begins_with("hero_hair_rebuilt_"):
+			var key := name_key.trim_prefix("hero_hair_rebuilt_").split("_")
+			var jules := key[1] == "jules"
+			var maps := "res://assets/models/hero_hair/rebuilt_%s_%s_" % [key[1], key[0]]
+			material.shader = preload("res://src/player/shaders/hero_hair_rebuilt.gdshader")
+			for map in ["albedo", "control", "detail"]:
+				material.set_shader_parameter(map + "_map", load(maps + map + ".png"))
+			var pigment := Color(0.246, 0.153, 0.105) if jules else Color(0.159, 0.111, 0.090)
+			material.set_shader_parameter("pigment", pigment)
+			material.set_shader_parameter("strand_cards", key[0] == "cards")
+			material.set_shader_parameter("fade_strength", 0.27 if jules else 0.83)
+			var reference := Color(0.151, 0.096, 0.065) if jules else Color(0.093, 0.070, 0.055)
+			var entry := {"material": material, "region": "hair", "reference": reference,
+				"albedo_map": null, "is_scalp": key[0] == "base"}
+			mi.set_surface_override_material(surface, material)
+			_mesh_materials[source] = entry
+			_hero_materials.append(entry)
+			installed.append(entry)
+			continue
 		var build_b := body_type == "b"
 		var is_hair := name_key.begins_with("hero_hair_") and not name_key.begins_with("hero_hair_tie")
 		var scan_hair := name_key in ["hero_hair_ade_crop", "hero_hair_cards_ade"]
-		var short_hair := name_key in ["hero_hair_buzz", "hero_hair_crop", "hero_hair_fade", "hero_hair_ade_crop", "hero_hair_bun"]
+		var loose_hair := name_key == "hero_hair_cards_jules"
+		var short_hair := (name_key in ["hero_hair_buzz", "hero_hair_crop", "hero_hair_fade", "hero_hair_ade_crop", "hero_hair_bun"]
+			or (build_b and name_key.begins_with("hero_hair_ponytail")))
 		var is_skin := name_key in SKIN_MATERIALS or name_key.begins_with("hero_skin_face")
 		var face_skin := name_key.begins_with("hero_skin_face") or name_key in ["hero_lid_rim", "hero_lips"]
 		var mapped := (source.normal_enabled and source.normal_texture != null) or FABRIC_DETAIL.has(name_key)
 		var shader_name := "hero_pbr" if mapped else "hero_pbr_plain"
 		if is_skin:
 			shader_name = "hero_skin"
-		elif name_key in ["hero_hair_cards", "hero_hair_cards_ade"]:
+		elif name_key.begins_with("hero_hair_cards"):
 			shader_name = "hero_hair_cards"
 		elif name_key == "hero_eye":
 			shader_name = "hero_eye"
@@ -402,6 +436,13 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 		material.shader = load("res://src/player/shaders/" + shader_name + ".gdshader")
 		material.set_shader_parameter("base_color", source.albedo_color)
 		material.set_shader_parameter("roughness", source.roughness)
+		if loose_hair:
+			material.set_shader_parameter("hair_shadow_fill", 0.19)
+			material.set_shader_parameter("hair_highlight_softness", 0.72)
+		elif scan_hair:
+			material.set_shader_parameter("hair_shadow_fill", 0.065)
+			if name_key == "hero_hair_cards_ade":
+				material.set_shader_parameter("hair_highlight_softness", 0.34)
 		if build_b and name_key in ["hero_trainer_panels", "hero_streettrainer_upper", "hero_lace",
 				"hero_midsole", "hero_trainer_eyelet"]:
 			material.set_shader_parameter("base_color", source.albedo_color * 0.79)
@@ -414,8 +455,11 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			material.set_shader_parameter("surface_definition", 1.0)
 			material.set_shader_parameter("roughness", 0.56 if build_b else 0.58)
 			material.set_shader_parameter("rim_strength", 0.095)
+		if build_b and (is_skin and (face_skin or name_key == "hero_skin_body")):
+			material.set_shader_parameter("skin_matte_floor", 0.50 if face_skin else 0.57)
+			material.set_shader_parameter("skin_scatter", Vector3(0.35, 0.17, 0.095))
 		if name_key == "hero_tear_duct":
-			material.set_shader_parameter("roughness", 0.18)
+			material.set_shader_parameter("roughness", 0.28)
 			material.set_shader_parameter("rim_strength", 0.02)
 		if name_key == "hero_earring_gold" or name_key.begins_with("hero_jules_metal_") or name_key == "hero_jules_brass":
 			material.shader = load("res://src/player/shaders/hero_metal.gdshader")
@@ -467,6 +511,15 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 				material.set_shader_parameter("fabric_spec", 0.24)
 				material.set_shader_parameter("fabric_sheen", 0.14)
 				material.set_shader_parameter("roughness_floor", 0.54)
+		if name_key in ["hero_trainer_panels", "hero_streettrainer_upper"]:
+			material.set_shader_parameter("roughness_floor", 0.64)
+			material.set_shader_parameter("fabric_spec", 0.19)
+		elif name_key in ["hero_midsole", "hero_outsole"]:
+			material.set_shader_parameter("roughness_floor", 0.84)
+			material.set_shader_parameter("fabric_spec", 0.09)
+		elif name_key in ["hero_cargo", "hero_cargo_pocket", "hero_chino", "hero_tee", "hero_racer_cotton"]:
+			material.set_shader_parameter("roughness_floor", 0.79)
+			material.set_shader_parameter("fabric_sheen", 0.11)
 		if source.roughness_texture:
 			material.set_shader_parameter("has_roughness_map", true)
 			material.set_shader_parameter("roughness_map", source.roughness_texture)
@@ -477,6 +530,10 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			material.set_shader_parameter("normal_strength", minf(source.normal_scale, 1.0))
 		if build_b and name_key in ["hero_fashion_shoe_boots", "hero_fashion_shoe_heels"]:
 			material.set_shader_parameter("normal_strength", 0.14)
+		elif build_b and name_key in ["hero_skin_body", "hero_skin_face_jules"]:
+			material.set_shader_parameter("normal_strength", 0.49 if name_key == "hero_skin_body" else 0.72)
+		elif name_key == "hero_fashion_top_rib_ivory":
+			material.set_shader_parameter("normal_strength", 0.62)
 		# Woven garments share one tiling weave (garment_kit.py); scale is
 		# per UV layout (repeats per UV unit), strength per fabric.
 		if source.resource_name in ["hero_shirt_trim", "hero_cap", "hero_cap_peak", "hero_beanie"]:
@@ -532,7 +589,10 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			material.set_shader_parameter("roughness", clampf(source.roughness, 0.44, 0.62))
 			material.set_shader_parameter("rim_strength", 0.14 if stubble else 0.19)
 			region = "hair"  # per-style strand textures (build_character.hair_material)
-			reference = source.albedo_color
+			# The loose atlas already carries a dark brown strand colour.
+			reference = source.albedo_color.darkened(0.28) if loose_hair else source.albedo_color
+		if loose_hair:
+			material.set_shader_parameter("rim_strength", 0.14)
 		if scan_hair:
 			material.set_shader_parameter("base_color", Color.WHITE)
 			material.set_shader_parameter("hair_fibres", 0.48)
@@ -704,6 +764,8 @@ func _apply_look_tints(look: Dictionary) -> void:
 	_tint_hero("lining", suit.lerp(Color(0.14, 0.15, 0.17), 0.44))
 	if look.has("skin"):
 		var skin: Color = look["skin"]
+		if body_type == "b":
+			skin *= Color(0.963, 1.062, 1.126)
 		_tint_hero("skin", skin)
 		_tint_hero("lips", Color(skin.r * 0.82, skin.g * 0.62, skin.b * 0.6))
 		var hair: Color = look["hair"]
@@ -766,9 +828,12 @@ func _show_variants() -> void:
 	if hat_fitted and HAT_HAIR.has(hat):
 		style = HAT_HAIR[hat].get(style, HAT_HAIR[hat].get("*", style))
 	_cloth_materials.clear()
+	var previous_hair_material := _loose_hair_material
+	_loose_hair_material = null
 	_garment_bends.clear()
 	_moving_hems.clear()
 	_face_mesh = null
+	_eye_material = null
 	_blink_index = -1
 	_smile_index = -1
 	_focus_index = -1
@@ -803,12 +868,17 @@ func _show_variants() -> void:
 			mi.visible = n == "JulesAccessory_" + String(look_state.get("accessory", "none"))
 		elif n.begins_with("Footwear_"):
 			mi.visible = n == "Footwear_" + footwear
+			if mi.visible and footwear == "boots":
+				var shaft := mi.find_blend_shape_by_name("Under_Trousers")
+				if shaft >= 0:
+					var under_trousers := lower in ["cargo", "chinos", "jeans", "fitjeans", "widejeans", "relaxeddenim", "joggers", "track"]
+					mi.set_blend_shape_value(shaft, float(under_trousers))
 		elif n == "Ankle_Liner":
 			mi.visible = not cropped and not bare_legs and lower != "shorts" and not sports_bottom and not bare_shoe
 			if body_type == "b" and footwear == "boots":
 				mi.visible = false
 		elif n == "Fashion_Cropped_Ankles":
-			mi.visible = cropped and not bare_shoe
+			mi.visible = cropped and not bare_shoe and footwear != "boots"
 		elif n == "Fashion_Cropped_Barefeet":
 			mi.visible = cropped and bare_shoe
 		elif n == "Fashion_Feet":
@@ -861,6 +931,11 @@ func _show_variants() -> void:
 			mi.visible = mask != "" and (n == "Mask_" + mask or n.begins_with("Mask_%s_" % mask))
 		if mi.visible and not mi.has_meta(&"hero_surfaces"):
 			_install_hero_materials(mi)
+		if mi == _face_mesh:
+			for entry: Dictionary in mi.get_meta(&"hero_surfaces", []):
+				if entry.region == "iris":
+					_eye_material = entry.material
+					break
 		if mi.visible and mi.mesh.get_blend_shape_count() > 0:
 			if lower in ["midiskirt", "utilitymini", "beltedmini", "dress"] and (n in ["Fashion_Legs", "Fashion_Barefoot_Legs"] or n.begins_with("JulesSkin_Cowldress")):
 				_midi_lining_index = mi.find_blend_shape_by_name("MidiSeatClearance")
@@ -882,8 +957,12 @@ func _show_variants() -> void:
 		if mi.visible and (n.begins_with("Top") or n.begins_with("Hair_") or n.begins_with("Groom_") or n.ends_with("skirt") or n.ends_with("mini")):
 			for entry: Dictionary in mi.get_meta(&"hero_surfaces", []):
 				var material: ShaderMaterial = entry.material
-				if not _cloth_materials.has(material):
+				if n in ["Hair_shoulder_jules", "Groom_shoulder_jules"]:
+					_loose_hair_material = material
+				elif not _cloth_materials.has(material):
 					_cloth_materials.append(material)
+	if previous_hair_material != _loose_hair_material:
+		_reset_hair_sway()
 
 
 ## Hair worn under a fitted hat: style -> style ("*" = any style).
@@ -982,12 +1061,12 @@ func _load_parts() -> Dictionary:
 				if mesh_name.begins_with("Acc_shades") or mesh_name.begins_with("Groom_") or mesh_name.begins_with("JulesAccessory_") \
 				or mesh_name.ends_with("_Zip") or mesh_name.ends_with("_ZipLeft") or mesh_name.ends_with("_ZipRight") \
 				or mesh_name.contains("PocketThread") else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-			for short_style in ["Hair_buzz_", "Hair_crop_", "Hair_fade_", "Hair_pixie_", "Hair_bun_"]:
+			for short_style in ["Hair_buzz_", "Hair_crop_", "Hair_fade_", "Hair_pixie_", "Hair_bun_", "Hair_loosebun_"]:
 				if mesh_name.begins_with(short_style):
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					break
-			if mesh_name.begins_with("Groom_"):
-				mi.visibility_range_end = 5.5
+			if mesh_name.begins_with("Groom_") and mesh_name != "Groom_shoulder_jules":
+				mi.visibility_range_end = 10.5 if mesh_name in ["Groom_crop_ade", "Groom_ponytail_jules"] else 5.5
 				mi.visibility_range_end_margin = 0.65
 			elif mesh_name.ends_with("_Topstitch"):
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1017,6 +1096,7 @@ func _swap_body(b: String) -> void:
 	_garment_bends.clear()
 	_moving_hems.clear()
 	_cloth_materials.clear()
+	_loose_hair_material = null
 	_acc_names.clear()
 	_skel_idx.clear()
 	_skel_fix.clear()
@@ -1037,6 +1117,19 @@ func _swap_body(b: String) -> void:
 func _bind_skeleton() -> void:
 	if skeleton == null:
 		return
+	_pony_indices.clear()
+	_pony_mesh = null
+	_pony_turn = Vector3.ZERO
+	_pony_angles = Vector3.ZERO
+	_pony_velocity = Vector3.ZERO
+	for bone_name in PONY_BONES:
+		var index := skeleton.find_bone(bone_name)
+		if index >= 0:
+			_pony_indices.append(index)
+	for mesh in _hero_meshes:
+		if mesh.name == &"Groom_ponytail_jules":
+			_pony_mesh = mesh
+			break
 	_fit_body_pivots()
 	var a_pose := {}
 	for b in BONES:
@@ -1157,8 +1250,13 @@ func _sync_skeleton() -> void:
 			correction.mesh.set_blend_shape_value(correction.index, smoothstep(0.27, 0.88, amount))
 			continue
 		var bend := 2.0 * acos(clampf(absf(rotation.w), 0.0, 1.0))
-		var shoulder := String(correction.bone).begins_with("upper_arm_")
-		var onset := 0.26 if player != null and player.everyday and shoulder else 0.38
+		var bone: String = correction.bone
+		var onset := 0.38
+		if player != null and player.everyday:
+			if bone.begins_with("upper_arm_"):
+				onset = 0.20
+			elif bone.begins_with("forearm_"):
+				onset = 0.29
 		correction.mesh.set_blend_shape_value(correction.index, smoothstep(onset, 1.60, bend))
 	if not _moving_hems.is_empty():
 		_pose_hems(piv)
@@ -1506,6 +1604,10 @@ func _knockout_ragdoll(speed: float) -> void:
 
 
 func _on_respawned() -> void:
+	_reset_hair_sway()
+	_pony_turn = Vector3.ZERO
+	_pony_angles = Vector3.ZERO
+	_pony_velocity = Vector3.ZERO
 	_edge = 0.0
 	_edge_goal = 0.0
 	_edge_probe = 0.0
@@ -1531,6 +1633,7 @@ func _on_respawned() -> void:
 	_idle_next = 3.0
 	_idle_sink = 0.0
 	_gaze = Vector2.ZERO
+	_eye_gaze = Vector2.ZERO
 	_antic = 0.0
 	cloth = Vector3.ZERO
 	_cloth_v = Vector3.ZERO
@@ -1622,19 +1725,21 @@ func _process(dt: float) -> void:
 			pose[bone] = Quaternion.IDENTITY
 		_idle_pose(pose, 1.0, dt)
 		var fem := 1.0 if body_type == "b" else 0.0
+		var breath := sin(_time * 1.52)
+		var sway := sin(_time * 0.58)
 		# Natural contrapposto standing poise instead of rigid straight-legged stance.
-		pose["hips"] = _rz(0.032 + 0.016 * fem) * _ry(0.045)
-		pose["spine"] = _rz(-0.028 - 0.012 * fem) * _rx(-0.015)
-		pose["chest"] = _rz(-0.018) * _ry(-0.035) * _rx(0.018)
+		pose["hips"] = _rz(0.032 + 0.016 * fem + 0.008 * sway) * _ry(0.045 + 0.010 * sway)
+		pose["spine"] = _rz(-0.028 - 0.012 * fem - 0.007 * sway) * _rx(-0.015 + 0.004 * breath)
+		pose["chest"] = _rz(-0.018) * _ry(-0.035 - 0.009 * sway) * _rx(0.018 + 0.012 * breath)
 		pose["head"] = _rx(0.010 + 0.014 * sin(_time * 0.9)) * _ry(0.055 * sin(_time * 0.55))
 		pose["thigh_l"] = _rz(0.015) * _rx(0.035)
 		pose["shin_l"] = _rx(-0.065)
 		pose["thigh_r"] = _rz(-0.022 - 0.012 * fem) * _rx(-0.025)
 		pose["shin_r"] = _rx(-0.015)
-		pose["foot_l"] = _ry(0.08) * _rx(0.03)
-		pose["foot_r"] = _ry(-0.11)
+		pose["foot_l"] = _ry(0.08) * _rx(0.03 - heel_pitch)
+		pose["foot_r"] = _ry(-0.11) * _rx(-heel_pitch)
 		global_basis = _body_basis
-		(bones["hips"] as Node3D).position = Vector3(0.014 + 0.008 * fem, 0.072, 0.0)
+		(bones["hips"] as Node3D).position = Vector3(0.014 + 0.008 * fem, 0.072 + heel_rise(), 0.0)
 		_drive_springs(pose, dt, false)
 	elif vehicle_seated:
 		_vehicle_grip_side = ""
@@ -1652,6 +1757,7 @@ func _process(dt: float) -> void:
 	_update_scarf(dt)
 	_update_cloth(dt)
 	_sync_skeleton()
+	_update_ponytail(dt)
 	# Closed hands on the line, and loose fists when running or flying (open
 	# flat palms read as waving); open hands when standing.
 	# Gliding, the free hands open flat like wing tips.
@@ -1662,6 +1768,7 @@ func _process(dt: float) -> void:
 	_set_grip(web_side, vehicle_seated or (grip_door and _vehicle_grip_side == web_side) or player.line_state != Player.Line.IDLE or (fists and not wing))
 	_set_grip(free_side, vehicle_seated or (grip_door and _vehicle_grip_side == free_side) or (player.line_state == Player.Line.ATTACHED and player.s.tension > 25.0 and _lgrip > 0.5) or (fists and not wing))
 	_update_blink(dt)
+	_update_eye_gaze(dt)
 	_update_expression(dt)
 	posed.emit()
 
@@ -1678,7 +1785,8 @@ func _update_blink(dt: float) -> void:
 	if _next_blink > 0.0:
 		return
 	_blink_phase += dt
-	if _blink_phase >= 0.15:
+	var duration := 0.12 if _blink_followup else (0.17 if body_type == "b" else 0.16)
+	if _blink_phase >= duration:
 		_face_mesh.set_blend_shape_value(_blink_index, 0.0)
 		_blink_phase = 0.0
 		if not _blink_followup and sin(_time * 2.73) > 0.84:
@@ -1688,7 +1796,7 @@ func _update_blink(dt: float) -> void:
 			_blink_followup = false
 			_next_blink = 2.1 + 2.4 * (0.5 + 0.5 * sin(_time * 2.71))
 		return
-	var closed := smoothstep(0.0, 0.047, _blink_phase) * (1.0 - smoothstep(0.067, 0.15, _blink_phase))
+	var closed := smoothstep(0.0, 0.047, _blink_phase) * (1.0 - smoothstep(0.064, duration, _blink_phase))
 	_face_mesh.set_blend_shape_value(_blink_index, closed)
 
 
@@ -1698,13 +1806,26 @@ func blink_soon() -> void:
 		_next_blink = 0.04
 
 
+func _update_eye_gaze(dt: float) -> void:
+	if _eye_material == null:
+		return
+	var want := Vector2.ZERO
+	if _standing or wardrobe_preview:
+		# Eyes lead a glance before the more slowly posed head settles.
+		var glance := (_gaze_goal - _gaze) * 0.17
+		want = Vector2(-glance.x, glance.y).limit_length(0.075)
+	var close := _face_mesh.get_blend_shape_value(_blink_index) if _blink_index >= 0 else 0.0
+	_eye_gaze = _eye_gaze.lerp(want * (1.0 - close), 1.0 - exp(-dt * 14.0))
+	_eye_material.set_shader_parameter("eye_gaze", _eye_gaze)
+
+
 func _update_expression(dt: float) -> void:
 	if _face_mesh == null or (_smile_index < 0 and _focus_index < 0):
 		return
 	var effort := 0.0 if wardrobe_preview else maxf(vehicle_pose * 0.43, smoothstep(2.3, 6.5, player.speed()))
 	var breathing := 0.55 + 0.45 * smoothstep(0.25, 0.95, 0.5 + 0.5 * sin(_time * 0.28) + 0.10 * sin(_time * 0.71))
 	# Calm, naturally composed subtle warmth at rest (never a fixed grin or blank frozen stare).
-	_smile_amount = lerpf(_smile_amount, (1.0 - effort) * breathing * 0.19, 1.0 - exp(-dt * 2.6))
+	_smile_amount = lerpf(_smile_amount, (1.0 - effort) * breathing * (0.12 if body_type == "b" else 0.19), 1.0 - exp(-dt * 2.6))
 	_focus_amount = lerpf(_focus_amount, effort * 0.65, 1.0 - exp(-dt * 4.3))
 	if _smile_index >= 0:
 		_face_mesh.set_blend_shape_value(_smile_index, _smile_amount)
@@ -1759,6 +1880,9 @@ func _no_pops(dt: float) -> void:
 func _set_grip(side: String, on: bool) -> void:
 	if is_instance_valid(_glove_mesh) or is_instance_valid(_hand_mesh):
 		var open_curl := 0.42 if body_type == "b" else 0.38
+		if _gait_live and _gait.moving:
+			var phase := TAU * _gait.phase + (PI if side == "l" else 0.0)
+			open_curl += 0.045 * _gait_amp * cos(phase - 0.8)
 		var curl := 0.88 if on else (open_curl if player and player.everyday else 0.0)
 		_finger_curl[side] = move_toward(_finger_curl[side], curl, get_process_delta_time() * 8.0)
 		for gm: MeshInstance3D in [_glove_mesh, _hand_mesh]:
@@ -1906,12 +2030,19 @@ func _update_animated(dt: float) -> void:
 		pass  # drifting back off a wall-run kick: keep facing on, no about-turn
 	elif player.everyday and grounded:
 		var intent := player.controls.move
-		if hs > 0.48 or intent.length_squared() > 0.0144:
-			var use_travel := hs > 0.85 or intent.length_squared() <= 0.0144
-			var wish := vh.normalized() if use_travel else intent.normalized()
-			var angle := _facing.signed_angle_to(wish, Vector3.UP)
-			var rate := lerpf(7.7, 4.8, smoothstep(1.4, 5.5, hs))
-			_facing = _facing.rotated(Vector3.UP, clampf(angle, -rate * dt, rate * dt))
+		var has_intent := intent.length_squared() > 0.0144
+		_gait.turn_intent = 0.0
+		if hs > 0.48 or has_intent:
+			var wish := vh.normalized() if hs > 0.85 or not has_intent else intent.normalized()
+			if has_intent and hs > 0.85:
+				# Anticipate the upcoming path without swinging the body to
+				# face backwards while it is still unloading the old stride.
+				var preview := wish.signed_angle_to(intent.normalized(), Vector3.UP)
+				_gait.turn_intent = smoothstep(0.40, 1.65, absf(preview))
+				wish = wish.rotated(Vector3.UP, clampf(preview, -0.65, 0.65) * 0.40)
+			_facing = _gait.steer(_facing, wish, dt, hs)
+		else:
+			_gait.turn_request = 0.0
 	elif hs > 1.0:
 		# Walking turns follow the path closely (feet and hips stay lined up
 		# with where the body is going); at a run the body swings round more.
@@ -2038,6 +2169,12 @@ func _update_animated(dt: float) -> void:
 	if wall_run:
 		rate = 14.0
 	_body_basis = _body_basis.slerp(want, 1.0 - exp(-rate * dt)).orthonormalized()
+	if player.everyday and grounded and _hard_t <= 0.0 and _getup_t <= 0.0:
+		# The gait already filters and limits yaw against the feet. Preserve
+		# that heading here while continuing to smooth lean and pitch.
+		var lean_up := _body_basis.y
+		var forward := _facing - lean_up * _facing.dot(lean_up)
+		_body_basis = Basis.looking_at(forward, lean_up).orthonormalized()
 
 	# --- acrobatics (visual only) ------------------------------------------
 	if _roll_time > 0.0:
@@ -2245,6 +2382,8 @@ func _update_animated(dt: float) -> void:
 	else:
 		_ground_h = INF
 	if _contact > 0.0 and grounded and not wall_run:
+		if player.everyday and _gait_live:
+			_align_pelvis_to_contacts()
 		_plant_feet(dt)
 	else:
 		_plant.clear()
@@ -2268,6 +2407,7 @@ const GETUP_TIME := 1.05
 ## Returns the pelvis height offset (bob, crouch, landing squash).
 func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> float:
 	var hs := Vector2(travel.x, travel.z).length()
+	var jules := player.everyday and body_type == "b"
 	var g := _gait
 	var space := get_world_3d().direct_space_state
 	var ground := func(at: Vector3) -> Dictionary:
@@ -2289,7 +2429,7 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 		g.shift(carry)
 		for sd in _plant:
 			_plant[sd][0] = (_plant[sd][0] as Vector3) + carry
-	g.update(dt, travel, _facing, player.global_position, hips_w, ground, crouch)
+	g.update(dt, travel, _facing, player.global_position, hips_w, ground, crouch, _yaw_rate)
 	if g.touchdowns != td:
 		footstep.emit(g.last_touchdown)
 	_gait_live = true
@@ -2300,6 +2440,10 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var amp := _gait_amp
 	var walk := 1.0 - run
 	var lf := g.left_forward()  # +1 left leg forward … -1 right leg forward
+	var stride := TAU * g.phase
+	if player.everyday:
+		# A full stride gives the shoulders the same arc on either side.
+		lf = lerpf(lf, cos(stride), 0.72 * walk)
 	var fl: Gait.Foot = g.feet["l"]
 	var fr: Gait.Foot = g.feet["r"]
 	var sw_l := 0.0 if fl.planted else sin(PI * fl.w)
@@ -2312,7 +2456,11 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var slope_y := clampf(((fl.pos.y - fr.pos.y) * lf) / maxf(fl.pos.distance_to(fr.pos), 0.25), -0.38, 0.38) * amp
 	var slope_lean := maxf(slope_y, 0.0) * 0.28 + minf(slope_y, 0.0) * 0.16
 	# Weighted banking into turns (GTA V / RDR2 cornering lean), counter-rolled at the head.
-	var turn_bank := clampf(_yaw_rate * 0.048 * clampf(hs / 3.2, 0.0, 1.25), -0.13, 0.13)
+	var bank_gain := (0.027 if jules else 0.032) if player.everyday else 0.048
+	var bank_limit := 0.11 if player.everyday else 0.13
+	var turn_bank := clampf(_yaw_rate * bank_gain * clampf(hs / 3.2, 0.0, 1.25), -bank_limit, bank_limit)
+	if player.everyday:
+		turn_bank = lerpf(turn_bank * 0.55, turn_bank, run)
 
 	# --- pelvis: vertical rhythm, turn, list and side shift -----------------
 	# Walking: double-knee loading-response cushion after heel strike + subtle
@@ -2324,31 +2472,52 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var load_cushion := -0.0075 * maxf(load_l, load_r) * walk if player.everyday else 0.0
 	var bob_w := (0.011 if player.everyday else 0.017) * cos(TAU * (ps - 0.34)) - 0.013 + load_cushion
 	var bob_r := -(0.019 if player.everyday else 0.025) * cos(TAU * (ps - duty2 * 0.5)) - 0.011
-	var bob := lerpf(bob_w, bob_r, run) * amp * heel_bob_k
+	var bob := lerpf(bob_w, bob_r, run) * amp * heel_bob_k * (1.0 - 0.25 * g.turn)
 	var hip_yaw := ((0.088 if body_type == "b" else 0.072) if player.everyday else 0.088) + 0.044 * run - 0.024 * spr
-	hip_yaw *= amp
-	var list := (sw_l - sw_r) * (((0.046 if body_type == "b" else 0.035) if player.everyday else 0.052) * walk + 0.016 * run) * amp
+	hip_yaw *= amp * (1.0 - 0.75 * g.turn if player.everyday else 1.0)
+	var list := (sw_l - sw_r) * (((0.038 if jules else 0.035) if player.everyday else 0.052) * walk + 0.016 * run) * amp
 	_hip_shift = (sw_l - sw_r) * ((0.025 if body_type == "b" else 0.021) if player.everyday else 0.020) * walk * amp
-	q["hips"] = _ry(-lf * hip_yaw) * _rz(list + turn_bank * 0.45)
+	if player.everyday:
+		# Transfer load through double support instead of following the swing height.
+		var support_l := smoothstep(0.0, 0.32, fl.stance_u) * (1.0 - smoothstep(0.70, 1.0, fl.stance_u)) if fl.planted else 0.0
+		var support_r := smoothstep(0.0, 0.32, fr.stance_u) * (1.0 - smoothstep(0.70, 1.0, fr.stance_u)) if fr.planted else 0.0
+		var transfer := (support_r - support_l) / maxf(support_l + support_r, 0.65)
+		_hip_shift = lerpf(_hip_shift, transfer * (0.018 if jules else 0.020) * amp, walk * (0.83 if jules else 0.70))
+		if jules:
+			list = lerpf(list, transfer * 0.032 * amp, 0.58 * walk)
+	list *= 1.0 - 0.42 * g.turn
+	_hip_shift *= 1.0 - 0.70 * g.turn
+	var pelvis_pitch := -amp * (0.018 + 0.037 * run) if jules else 0.0
+	q["hips"] = _rx(pelvis_pitch) * _ry(-lf * hip_yaw) * _rz(list + turn_bank * 0.45)
 	# --- torso ---------------------------------------------------------------
 	# Forward bend (+ = forward; torso bones tilt back on +X): runners lean
 	# purposefully forward; pulling away transfers weight forward, braking sits back.
 	var heel_poise := heel_pitch * 0.08 if player.everyday else 0.0
 	var lean := (0.020 * walk + (0.105 if player.everyday else 0.185) * run + (0.085 if player.everyday else 0.115) * spr) * amp + push * 0.50 + slope_lean + _land_squash * 0.45 - brake * 0.42 - heel_poise
-	var sh_yaw := ((lerpf(0.068, 0.106, run) if body_type == "b" else lerpf(0.082, 0.122, run)) if player.everyday else 0.078 + 0.045 * run) * amp
-	q["spine"] = _rx(-lean * 0.54) * _ry(lf * hip_yaw * 0.62) * _rz(-list * 0.85 + turn_bank * 0.55)
-	q["chest"] = _rx(-lean * 0.46 + 0.020 * walk) * _ry(lf * (hip_yaw * 0.38 + sh_yaw)) \
+	var sh_yaw := ((lerpf(0.109, 0.122, run) if jules else lerpf(0.103, 0.122, run)) if player.everyday else 0.078 + 0.045 * run) * amp
+	var breath := 0.0
+	if player.everyday:
+		breath = sin(_breath) * 0.012 * amp
+		_breath += dt * TAU * lerpf(0.27, 0.62, exert) * smoothstep(0.0, 0.35, amp)
+	var shoulder_phase := lerpf(lf, cos(stride - 0.20), walk * 0.64) if player.everyday else lf
+	var turn_lead := clampf(g.turn_request * 0.16, -0.19, 0.19) * (0.55 + 0.45 * amp) if player.everyday else 0.0
+	sh_yaw *= 1.0 - 0.55 * g.turn
+	q["spine"] = _rx(-lean * 0.54 - pelvis_pitch * 0.43) * _ry(lf * hip_yaw * 0.62) * _rz(-list * 0.85 + turn_bank * 0.55)
+	q["chest"] = _rx(-lean * 0.46 + 0.020 * walk + breath - pelvis_pitch * 0.35) * _ry(lf * hip_yaw * 0.38 + shoulder_phase * sh_yaw + turn_lead) \
 		* _rz(-list * 0.35 + lf * 0.026 * run * amp + turn_bank * 0.35)
 	# Head steady: undo the shoulders' turn, turn bank and body lean; subtle step nod.
-	q["neck"] = _ry(-lf * sh_yaw * 0.55) * _rz(-turn_bank * 0.45)
-	q["head"] = _ry(-lf * sh_yaw * 0.45) * _rx(lean * 0.86 + pitch * 0.82 + 0.014 + 0.007 * walk * amp * sin(TAU * ps)) \
+	q["neck"] = _ry(-shoulder_phase * sh_yaw * 0.55) * _rz(-turn_bank * 0.45)
+	q["head"] = _ry(-shoulder_phase * sh_yaw * 0.45) * _rx(lean * 0.86 + pitch * 0.82 + 0.014 + 0.012 * walk * amp * sin(TAU * ps) - breath * 0.45) \
 		* _rz(list * 0.55 - turn_bank * 0.65)
 	# --- arms ------------------------------------------------------------------
 	# Opposite arm to leg, with natural pendular forearm phase lag (~0.12 cycle)
 	# walking, and athletic 85–95° pumping elbows beside the ribs when running.
-	var a_amp := (lerpf((0.23 if body_type == "b" else 0.27) if player.everyday else 0.25, 0.54 if player.everyday else 0.50, run) + 0.24 * spr) * amp
+	var a_amp := (lerpf((0.25 if jules else 0.27) if player.everyday else 0.25,
+		(0.47 if jules else 0.54) if player.everyday else 0.50, run) + (0.19 if jules else 0.24) * spr) * amp
+	a_amp *= 1.0 - 0.30 * g.turn
 	var a_base := lerpf(-0.022 if player.everyday else 0.02, -0.14 if player.everyday else -0.1, run) * amp
-	var lf_lag := cos(TAU * (g.phase - 0.10)) if player.everyday else sin(TAU * (ps - 0.12)) * clampf(amp, 0.0, 1.0)
+	var lf_lag := cos(stride - (0.52 if body_type == "b" else 0.40)) if player.everyday else sin(TAU * (ps - 0.12)) * clampf(amp, 0.0, 1.0)
+	var coat_clearance := 0.105 if body_type == "b" and look_state.get("top", "") == "coat" else 0.0
 	for sd in ["l", "r"]:
 		var sdg := 1.0 if sd == "r" else -1.0
 		var fwd := lf * sdg  # this arm forward when the opposite leg is
@@ -2357,13 +2526,15 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 		var fwd_n := maxf(fwd_lag, 0.0)
 		var back_n := maxf(-fwd_lag, 0.0)
 		var base_abd := (0.036 if body_type == "b" else 0.052) if player.everyday else 0.12
-		var abd := (base_abd + (0.034 if player.everyday else 0.062) * run - 0.038 * run * fwd_n) * sdg
-		q["upper_arm_" + sd] = _rx(arm) * _rz(abd) * _ry((-0.20 + fwd * 0.06 * walk) * sdg)
+		var swing_space := (0.024 * back_n + 0.016 * g.turn) * amp if jules else 0.0
+		var abd := (base_abd + coat_clearance + swing_space + (0.034 if player.everyday else 0.062) * run - 0.038 * run * fwd_n) * sdg
+		q["upper_arm_" + sd] = _rx(arm) * _rz(abd) * _ry(((-0.15 if jules else -0.20) + fwd * 0.06 * walk) * sdg)
 		var elbow_w := ((0.16 if body_type == "b" else 0.19) if player.everyday else 0.18) + 0.26 * fwd_n * amp - 0.07 * back_n * amp
-		var elbow_r := (1.42 if player.everyday else 1.15) + 0.14 * spr + 0.20 * fwd_n - 0.18 * back_n
+		var elbow_r := ((1.24 if jules else 1.42) if player.everyday else 1.15) + 0.14 * spr + 0.20 * fwd_n - 0.18 * back_n
 		q["forearm_" + sd] = _rx(lerpf(elbow_w, elbow_r, run * amp) + 0.08 * amp * walk)
 		if player.everyday:
-			q["hand_" + sd] = _rx(-0.035 - 0.04 * run + fwd_lag * 0.035 * amp) * _rz(-sdg * 0.05)
+			var wrist_turn := _ry(sdg * (-0.065 + 0.046 * fwd_lag * amp)) if jules else Quaternion.IDENTITY
+			q["hand_" + sd] = _rx(-0.035 - 0.04 * run + fwd_lag * 0.061 * amp) * wrist_turn * _rz(-sdg * (0.05 + 0.025 * fwd_n * walk * amp))
 		if brake > 0.05:
 			# Braking: arms come forward and out to balance the backward lean.
 			# (Elbows bent – balancing, not reaching.)
@@ -2387,7 +2558,7 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 		# Transfer weight over the supporting foot before the other repositions.
 		var swing := fr if fl.planted else fl
 		var shift := sin(PI * swing.w) * (-1.0 if fl.planted else 1.0)
-		_hip_shift += shift * 0.035
+		_hip_shift += shift * 0.019
 		q["hips"] = (q["hips"] as Quaternion) * _rz(-shift * 0.055)
 		q["spine"] = (q["spine"] as Quaternion) * _rz(shift * 0.05)
 	_standing = not g.moving
@@ -2805,6 +2976,30 @@ func _plant_feet(dt: float) -> void:
 			_set_bone("foot_" + sd, (_rot["foot_" + sd] as Quaternion).slerp(local, wik * _flat[sd]))
 
 
+## Check the support arc again after both swing positions and the spine
+## springs have advanced. Use the smallest pelvis yaw that keeps the ankles
+## on their own sides before the leg solve.
+func _align_pelvis_to_contacts() -> void:
+	var left: Gait.Foot = _gait.feet["l"]
+	var right: Gait.Foot = _gait.feet["r"]
+	var span := right.out - left.out
+	span.y = 0.0
+	if span.length_squared() < 0.004:
+		return
+	var hips := bones["hips"] as Node3D
+	var side := hips.global_basis.x
+	side.y = 0.0
+	side = side.normalized()
+	const MIN_SPACING := 0.054
+	if span.dot(side) >= MIN_SPACING:
+		return
+	var angle := side.signed_angle_to(span.normalized(), Vector3.UP)
+	var limit := acos(clampf(MIN_SPACING / span.length(), 0.0, 1.0))
+	var correction := clampf(angle - clampf(angle, -limit, limit), -0.49, 0.49)
+	var local_up := global_basis.inverse() * Vector3.UP
+	hips.quaternion = (Quaternion(local_up.normalized(), correction) * hips.quaternion).normalized()
+
+
 ## Locomotion: the legs are solved onto the Gait's feet (world positions),
 ## and the feet are oriented on the ground (planted: heading, heel strike,
 ## toe-off roll) or in the air (swing pitch). The hips sink if a planted foot
@@ -2814,6 +3009,7 @@ func _plant_gait(dt: float) -> void:
 	var g := _gait
 	var hips := bones["hips"] as Node3D
 	var drop := -1.0
+	var support_drop := 0.0
 	_plant.clear()
 	for sd in ["l", "r"]:
 		var f: Gait.Foot = g.feet[sd]
@@ -2822,18 +3018,23 @@ func _plant_gait(dt: float) -> void:
 			_plant[sd] = [f.pos, f.normal, f.heading]
 			_stance_w[sd] = f.stance_u
 			drop = maxf(drop, f.out.distance_to(hip) - (LEG_LEN - 0.005))
+			if player.everyday:
+				var offset := hip - f.out
+				var lateral_sq := offset.x * offset.x + offset.z * offset.z
+				var vertical_reach := sqrt(maxf(0.0, (LEG_LEN - 0.005) ** 2 - lateral_sq))
+				support_drop = maxf(support_drop, offset.y - vertical_reach)
 		else:
 			_swing_w[sd] = f.w
 			if f.w > 0.15 and f.w < 0.85:
 				_lead = sd  # the knee coming through leads if we jump now
 			# The hips settle ahead of a touchdown the leg could only just
 			# reach (stepping down a kerb, a long stride) – never after it.
-			# Vertical only (a kerb, a step down): the foot's horizontal
-			# position mid-swing is still behind on its way forward, and
-			# measuring to it pulled the hips down every running stride.
 			if f.w > 0.55 and not f.settle:
 				var below := hip.y - minf(f.out.y, f.target.y)
-				drop = maxf(drop, (below - (LEG_LEN - 0.02)) * smoothstep(0.55, 0.9, f.w))
+				var reach := below
+				if player.everyday and g.run < 0.75:
+					reach = lerpf(below, hip.distance_to(f.out), smoothstep(0.75, 0.98, f.w) * (1.0 - g.run))
+				drop = maxf(drop, (reach - (LEG_LEN - 0.02)) * smoothstep(0.55, 0.9, f.w))
 		_toe[sd] = f.toe
 		_heel[sd] = f.heel
 		_foot_mode[sd] = f.pos if f.planted else null
@@ -2842,6 +3043,11 @@ func _plant_gait(dt: float) -> void:
 	var want_drop := clampf(_hip_drop + drop, 0.0, max_drop) if drop > -0.5 else 0.0
 	var drop_rate := (11.0 if want_drop > _hip_drop else 7.0) if player.everyday else 20.0
 	_hip_drop = lerpf(_hip_drop, want_drop, 1.0 - exp(-drop_rate * dt))
+	if support_drop > 0.0:
+		# The filtered hip motion is a frame behind sudden changes in ground
+		# height or speed. Finish the last bit of extension before solving IK.
+		var correction_rate := 2.2 if absf(_step_off) < 0.045 else 0.75
+		hips.position.y -= minf(support_drop, dt * correction_rate)
 	var hb := hips.global_basis.orthonormalized()
 	for sd in ["l", "r"]:
 		var f: Gait.Foot = g.feet[sd]
@@ -2854,9 +3060,21 @@ func _plant_gait(dt: float) -> void:
 		_foot_last[sd] = tgt
 		var d := tgt - hip
 		var side := (0.072 if player.everyday else 0.12) * (1.0 if sd == "r" else -1.0)
-		var ik := _two_bone(hb, d.normalized(), d.length(), Vector3(side, 0.0, -1.0), 0.45, 0.44, -1.0)
+		var knee := Vector3(side, 0.0, -1.0)
+		if player.everyday:
+			# Align the bend plane to the individual shoe, with a bounded
+			# twist relative to the hip so the thigh cannot turn inward
+			# as the shoe is still unloading or coming around in the air.
+			var shoe := hb.inverse() * f.heading
+			shoe.y = 0.0
+			if shoe.length_squared() > 0.01:
+				var outward := 1.0 if sd == "r" else -1.0
+				var yaw := Vector3.FORWARD.signed_angle_to(shoe.normalized(), Vector3.UP)
+				var knee_yaw := clampf(yaw * 0.76, -0.57, 0.57) - outward * 0.055
+				knee = Vector3.FORWARD.rotated(Vector3.UP, knee_yaw)
+		var ik := _two_bone(hb, d.normalized(), d.length(), knee, 0.45, 0.44, -1.0)
 		var th: Quaternion = ik[0]
-		if not f.planted:
+		if not f.planted and not player.everyday:
 			# A swing leg never reaches back past the hip's range (a hard
 			# reversal can leave the lifting foot far behind).
 			var td := th * Vector3.DOWN
@@ -2865,7 +3083,7 @@ func _plant_gait(dt: float) -> void:
 				th = Quaternion(Vector3.RIGHT, back - 0.82) * th
 		_set_bone("thigh_" + sd, (_rot["thigh_" + sd] as Quaternion).slerp(th, wik))
 		var sh: Quaternion = ik[1]
-		if not f.planted and sh.get_angle() > 2.55:
+		if not f.planted and not player.everyday and sh.get_angle() > 2.55:
 			sh = _rx(-2.55)  # heel kick: the calf meets the hamstring (~145°)
 		_set_bone("shin_" + sd, (_rot["shin_" + sd] as Quaternion).slerp(sh, wik))
 		var want: Basis
@@ -4078,15 +4296,16 @@ func _idle_pose(q: Dictionary, k: float, dt: float) -> void:
 	q["head"] = (q["head"] as Quaternion).slerp(head, k)
 	# Arms: relaxed human hang close to the sides, shoulders naturally dropped,
 	# forearms and palms gently turned inward with soft elbow bend (never stiff splayed arms).
+	var coat_clearance := 0.105 if body_type == "b" and look_state.get("top", "") == "coat" else 0.0
 	for sd in ["l", "r"]:
 		var sdg := 1.0 if sd == "r" else -1.0
 		var asym := 0.012 if sd == "l" else 0.0
 		if player.everyday:
 			asym = 0.010 + 0.012 * shift if sd == "l" else -0.008 * shift
-		var drop := (0.078 if body_type == "b" else 0.056) if player.everyday else 0.12
+		var drop := 0.056 if player.everyday else 0.12
 		var arm_fwd := (0.018 if sd == "r" else -0.008) if player.everyday else 0.025
 		q["upper_arm_" + sd] = (q["upper_arm_" + sd] as Quaternion).slerp(
-			_rz(sdg * (drop + asym + br * br_amp * 0.16)) * _rx(arm_fwd + winded * 0.62) * _ry(-0.26 * sdg * (1.0 - winded)), k)
+			_rz(sdg * (drop + coat_clearance + asym + br * br_amp * 0.16)) * _rx(arm_fwd + winded * 0.62) * _ry(-0.26 * sdg * (1.0 - winded)), k)
 		var relaxed_elbow := (0.115 if sd == "r" else 0.146) if street_idle else 0.19
 		q["forearm_" + sd] = (q["forearm_" + sd] as Quaternion).slerp(_rx(relaxed_elbow + asym * 1.4 + br * 0.015 - winded * 0.1), k)
 		if player.everyday:
@@ -4190,6 +4409,99 @@ func _update_cloth(dt: float) -> void:
 		material.set_shader_parameter("cloth_drag", cloth)
 		material.set_shader_parameter("cloth_flutter", flutter)
 		material.set_shader_parameter("cloth_time", _cloth_t)
+	if _loose_hair_material != null:
+		_update_loose_hair(dt, (bones["head"] as Node3D).global_basis.orthonormalized(), flutter)
+
+
+func _reset_hair_sway() -> void:
+	_hair_head = Vector3.ZERO
+	_hair_drive = Vector3.ZERO
+	_hair_sway = Vector3.ZERO
+	_hair_sway_velocity = Vector3.ZERO
+
+
+func _update_ponytail(dt: float) -> void:
+	if _pony_indices.size() != PONY_BONES.size() or not is_instance_valid(_pony_mesh):
+		return
+	if not _pony_mesh.is_visible_in_tree() or dt <= 0.0:
+		_pony_turn = Vector3.ZERO
+		_pony_angles = Vector3.ZERO
+		_pony_velocity = Vector3.ZERO
+		return
+
+	var head := (bones["head"] as Node3D).global_basis.orthonormalized()
+	var turn := Vector3.ZERO if _pony_turn == Vector3.ZERO else head.inverse() * ((head.z - _pony_turn) / dt)
+	_pony_turn = head.z
+	var acceleration := head.inverse() * _accel
+	var target := Vector3(
+		clampf(acceleration.z * 0.006, -0.035, 0.075),
+		clampf(-turn.x * 0.040, -0.19, 0.19),
+		clampf(-acceleration.x * 0.010, -0.14, 0.14))
+	# Closed-form critical damping keeps turn response consistent at 30 and 60 Hz.
+	var rate := 13.0
+	var decay := exp(-rate * dt)
+	var offset := _pony_angles - target
+	var mixed := _pony_velocity + rate * offset
+	_pony_angles = target + (offset + mixed * dt) * decay
+	_pony_velocity = (_pony_velocity - rate * mixed * dt) * decay
+
+	_pose_ponytail()
+	# The lower two joint centres stand in for the skinned bundles. Test
+	# their front edge against a conservative rear envelope of the neck
+	# and upper back, in the posed torso's frame.
+	var chest: Node3D = bones["chest"]
+	var back := chest.global_basis.z.normalized()
+	var neck: Node3D = bones["neck"]
+	var clearance := INF
+	for part in range(1, _pony_indices.size()):
+		var joint := skeleton.get_bone_global_pose(_pony_indices[part]).origin
+		var point := skeleton.to_global(joint)
+		var radius := 0.036 if part == 1 else 0.028
+		clearance = minf(clearance, (point - neck.global_position).dot(back) - radius)
+	if clearance < 0.039:
+		var retained := smoothstep(0.018, 0.039, clearance)
+		_pony_angles *= retained
+		_pony_velocity *= retained
+		_pose_ponytail()
+
+
+func _pose_ponytail() -> void:
+	var head_index: int = _skel_idx.get("head", -1)
+	if head_index < 0:
+		return
+	var head_rest := skeleton.get_bone_global_rest(head_index).basis
+	for part in _pony_indices.size():
+		var index := _pony_indices[part]
+		var rest := skeleton.get_bone_rest(index).basis.get_rotation_quaternion()
+		var local_axes := skeleton.get_bone_global_rest(index).basis.inverse() * head_rest
+		var amount := 0.32 + 0.22 * part
+		var bend := local_axes.get_rotation_quaternion()
+		var rotation := bend * Quaternion.from_euler(_pony_angles * amount) * bend.inverse()
+		skeleton.set_bone_pose_rotation(index, rest * rotation)
+
+
+func _update_loose_hair(dt: float, head_basis: Basis, flutter: float) -> void:
+	var head := head_basis.z
+	if _hair_head == Vector3.ZERO:
+		_hair_head = head
+	# Weight the angular swing by the authored UV2 tip weights in the shader.
+	# Each side swings in the head's turn plane and settles against the shoulders.
+	var tip_velocity := (_hair_head - head) / dt
+	var target := (tip_velocity - head * tip_velocity.dot(head)).limit_length(5.5) * 0.034
+	# Horizontal inertia bends the existing tip weights as the body
+	# accelerates and brakes. Vertical step impacts stay with the torso.
+	var horizontal_accel := Vector3(_accel.x, 0.0, _accel.z)
+	target -= horizontal_accel.limit_length(12.0) * 0.0032
+	_hair_head = head
+	_hair_drive = _hair_drive.lerp(target, 1.0 - exp(-24.0 * dt))
+	var step := minf(dt, 1.0 / 30.0)
+	_hair_sway_velocity += ((_hair_drive - _hair_sway) * 105.0 - _hair_sway_velocity * 16.0) * step
+	_hair_sway += _hair_sway_velocity * step
+	var drift := Vector3(cloth.x, cloth.y * 0.28, cloth.z)
+	var drag := (_hair_sway + drift * 0.43).limit_length(0.135)
+	_loose_hair_material.set_shader_parameter("cloth_drag", drag)
+	_loose_hair_material.set_shader_parameter("cloth_flutter", flutter * 0.64)
+	_loose_hair_material.set_shader_parameter("cloth_time", _cloth_t)
 
 
 ## Landings and wall hits shake the fabric (the hem bounces and settles).

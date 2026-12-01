@@ -28,12 +28,12 @@ def anatomy(x, depth, height):
     pelvis = bell(height - .996, .123)
     shoulder = bell(height - 1.475, .082) * smooth(.047, .174, side)
     neck = bell(height - 1.564, .060) * (1 - smooth(.043, .093, side))
-    seat = bell(height - .966, .105) * bell(side - .089, .078)
-    chest = bell(height - 1.354, .076) * bell(side - .070, .057)
+    seat = bell(height - .966, .112) * bell(side - .089, .081)
+    chest = bell(height - 1.354, .083) * bell(side - .073, .059)
     upper_back = bell(height - 1.376, .101) * bell(side, .134)
     return Vector((x * (1 + .055 * pelvis - .053 * waist - .090 * shoulder - .081 * neck),
-                   depth - .019 * seat * smooth(.027, .103, -depth)
-                   + .006 * chest * smooth(.032, .098, depth)
+                   depth - .047 * seat * smooth(.027, .103, -depth)
+                   + .045 * chest * smooth(.032, .098, depth)
                    + .005 * upper_back * smooth(.011, .083, -depth) - .009 * neck,
                    height - .024 * shoulder))
 
@@ -64,7 +64,23 @@ def hand_planes(point, wrist, axis, blend):
 
 def pelvis_blend(point, source_depth):
     falloff = bell(point.z - .921, .092) * bell(abs(point.x) - .090, .077)
-    return point - Vector((0, .011 * falloff * smooth(.022, .094, -source_depth), 0))
+    return point - Vector((0, .025 * falloff * smooth(.022, .094, -source_depth), 0))
+
+
+def fit_coat_hem(coat, trousers):
+    """Keep the hanging coat panels outside the wide trousers in motion."""
+    from garment_kit import weights_from
+
+    def skirt_zone(p):
+        return (1 - smooth(.91, 1.065, p.z)) * (1 - smooth(.243, .320, abs(p.x)))
+
+    def hem_ease(p):
+        side = max(-1, min(1, p.x / .16))
+        depth = max(-1, min(1, (p.y - .030) / .12))
+        return Vector((.036 * side, .020 * depth, 0)) * skirt_zone(p)
+
+    weights_from(coat, trousers, lambda p: .94 * skirt_zone(p))
+    adjust_basis(coat, hem_ease)
 
 
 def face_planes(points, face_ids, socket_ids, mouth_ids, reference=False):

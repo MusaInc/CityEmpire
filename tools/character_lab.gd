@@ -9,8 +9,8 @@ extends Node
 ##
 ## outfits: comma list of OUTFITS keys (default: all), or catalog for both builds' tops
 ##          "audit" reads a JSON map of outfit names to look overrides in argument 6.
-## poses:   comma list of idle,walk,run,sit,drive,reach,bent,collar,neck_turn
-## light:   "game" (the game's atmosphere, default) or "neutral" (flat grey
+## poses:   comma list of idle,walk,run,sit,drive,reach,bent,collar,neck_turn,blink,idle_clip
+## light:   "daylight", "sunset", "night", "indoor", "game" (the game's atmosphere, default) or "neutral" (flat grey
 ##          studio: soft key from the camera side, strong ambient, so no
 ##          shadow can hide a defect; files get a __neutral suffix)
 ##          "city" opens the actual WorldState wardrobe and captures its views.
@@ -81,10 +81,18 @@ const FULL := {
 	"opposite": [Vector3(-2.6, 0.25, 2.9), "pelvis", 30.0],
 }
 const CLOSE := {
+	"product_top": [Vector3(0.28, 0.06, 1.86), "product_top", 32.0],
+	"product_bottom": [Vector3(0.72, 0.11, 2.43), "product_bottom", 28.0],
+	"product_footwear": [Vector3(0.36, 0.26, 0.68), "feet", 34.0],
+	"product_hair": [Vector3(1.02, 0.17, 0.51), "product_hair", 28.0],
 	"upper_front": [Vector3(0.0, 0.06, 1.42), "upper", 31.0],
 	"upper_side": [Vector3(1.42, 0.06, 0), "upper", 31.0],
 	"upper_rear": [Vector3(0.0, 0.06, -1.42), "upper", 31.0],
 	"upper_three_quarter": [Vector3(0.94, 0.06, 1.07), "upper", 31.0],
+	"face_front": [Vector3(0, 0.03, .95), "face", 24.0],
+	"eyes_close": [Vector3(.048, .012, .40), "brow", 17.0],
+	"mouth_close": [Vector3(.11, .0, .42), "mouth", 20.0],
+	"gameplay": [Vector3(.43, .95, -3.4), "pelvis", 58.0],
 	"face": [Vector3(0.18, 0.04, 0.95), "face", 24.0],
 	"face_side": [Vector3(0.95, 0.04, 0.12), "face", 24.0],
 	"face_34": [Vector3(0.62, 0.06, 0.72), "face", 24.0],
@@ -107,6 +115,10 @@ const CLOSE := {
 	"hair_front": [Vector3(0, 0.035, 0.94), "hair_fit", 27.0],
 	"hair_side": [Vector3(0.94, 0.035, 0), "hair_fit", 27.0],
 	"hair_rear": [Vector3(0, 0.035, -0.94), "hair_fit", 27.0],
+	"hair_overhead": [Vector3(0.06, 0.84, 0.12), "hair_fit", 32.0],
+	"hair_three_quarter": [Vector3(.66, .16, .64), "hair_fit", 28.0],
+	"hair_gameplay": [Vector3(1.7, .84, -2.95), "hair_fit", 52.0],
+	"hair_distance": [Vector3(4.0, 1.65, -7.5), "hair_fit", 52.0],
 }
 const POSE_VIEWS := {
 	"idle": ["upper_front", "upper_side", "upper_rear", "upper_three_quarter", "front", "three_quarter", "side", "rear", "face", "face_side", "collar", "chest", "shoulder", "cuff", "back_collar", "hem_back", "hem_front", "lower", "shoes", "hair_back"],
@@ -122,6 +134,7 @@ const POSE_VIEWS := {
 	"reach": ["front", "three_quarter", "shoulder"],
 	"bent": ["front", "three_quarter", "shoulder", "cuff"],
 	"neck_turn": ["hair_front", "hair_side"],
+	"blink": ["eyes_close"],
 }
 
 @onready var root := get_tree().root
@@ -134,6 +147,7 @@ var neutral := false
 var key: DirectionalLight3D
 var view_filter := PackedStringArray()
 var audit_look: Dictionary
+var hair_profile := false
 
 
 class Bot:
@@ -150,6 +164,7 @@ func _ready() -> void:
 
 func _go() -> void:
 	var args := OS.get_cmdline_user_args()
+	hair_profile = "--hair-profile" in args
 	out = args[0] if args.size() > 0 else "art/character_review/scratch"
 	var outfits: Array = Array(args[1].split(",")) if args.size() > 1 and args[1] != "all" else OUTFITS.keys()
 	if outfits == ["audit"]:
@@ -166,32 +181,50 @@ func _go() -> void:
 		for body in ["a", "b"]:
 			for top in HeroLook.tops_for(body):
 				outfits.append(body + "_" + top[0])
+	if outfits == ["wardrobe_items"]:
+		audit_look = _wardrobe_items()
+		outfits = audit_look.keys()
 	var poses: Array = Array(args[2].split(",")) if args.size() > 2 and args[2] != "all" else POSE_VIEWS.keys().filter(func(k): return k not in ["collar", "head", "portrait", "neck_turn"])
-	neutral = args.size() > 3 and args[3] == "neutral"
+	var lighting := args[3] if args.size() > 3 else "game"
+	neutral = lighting == "neutral"
+	var indoor := lighting == "indoor"
 	if args.size() > 4:
 		view_filter = args[4].split(",")
 	DirAccess.make_dir_recursive_absolute(out)
 	if args.size() > 3 and args[3] == "city":
 		await _city_review(outfits)
 		return
-	if neutral:
+	if neutral or indoor:
 		var we := WorldEnvironment.new()
 		var env := Environment.new()
 		env.background_mode = Environment.BG_COLOR
 		env.background_color = Color(0.55, 0.56, 0.58)
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.82, 0.82, 0.84)
-		env.ambient_light_energy = 0.9
+		env.ambient_light_color = Color(0.75, 0.78, 0.83) if indoor else Color(0.82, 0.82, 0.84)
+		env.ambient_light_energy = 0.53 if indoor else 0.9
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 		we.environment = env
 		root.add_child(we)
 		key = DirectionalLight3D.new()
-		key.light_energy = 0.75
+		key.light_energy = 0.63 if indoor else 0.75
+		key.light_color = Color(1.0, 0.89, 0.76) if indoor else Color.WHITE
 		key.shadow_enabled = true
 		root.add_child(key)
 	else:
 		var atmo := Atmosphere.new()
 		root.add_child(atmo)
+		if lighting in ["daylight", "overcast", "sunset", "night", "street_night"]:
+			var hour: float = {"daylight": 14.0, "overcast": 14.0, "sunset": 19.8, "night": 23.0, "street_night": 23.0}[lighting]
+			atmo.configure({"time": hour, "weather": "cloudy" if lighting == "overcast" else "clear"}, null)
+		if lighting == "street_night":
+			var lamp := OmniLight3D.new()
+			lamp.light_color = Color(1.0, .79, .53)
+			lamp.light_energy = 1.65
+			lamp.omni_range = 6.0
+			lamp.position = Vector3(1.05, 2.85, .55)
+			root.add_child(lamp)
+	if "--no-msaa" in args:
+		root.msaa_3d = Viewport.MSAA_DISABLED
 	var stage := Node3D.new()
 	root.add_child(stage)
 	PrototypeWorld.add_box(stage, Vector3(0, -0.5, 0), Vector3(400, 1, 400), Color(0.42, 0.43, 0.45), false, true)
@@ -221,6 +254,33 @@ func _go() -> void:
 		f.close()
 	print("CHARACTER_LAB done ", out)
 	get_tree().quit()
+
+
+func _wardrobe_items() -> Dictionary:
+	var result := {}
+	var tones := ["#b5b7ad", "#6f879c", "#b8a78d", "#8d7a80", "#777c67", "#e0d9c9"]
+	for body in ["a", "b"]:
+		var jacket := "top_shirt" if body == "a" else "top_fashion_ribcrop"
+		var trousers := "jeans" if body == "a" else "widejeans"
+		var shoe := "trainers" if body == "a" else "streettrainers"
+		var groups := {"top": HeroLook.tops_for(body), "trousers": HeroLook.bottoms_for(body), "footwear": HeroLook.footwear_for(body)}
+		if body == "b":
+			groups["hairstyle"] = HeroLook.JULES_HAIR
+		for slot in groups:
+			for i in groups[slot].size():
+				var id: String = groups[slot][i][0]
+				if id == "auto":
+					continue
+				var bottom_tint := "#3f576e" if "jeans" in id or "denim" in id else ("#877d61" if id in ["chinos", "tailored", "cargo"] else "#404852")
+				var view: String = {"top": "product_top", "trousers": "product_bottom",
+					"footwear": "product_footwear", "hairstyle": "product_hair"}[slot]
+				if HeroLook.is_dress(id):
+					view = "three_quarter"
+				result["%s_%s_%s" % [body, slot, id]] = {"body": body, "top": jacket, "trousers": trousers, "footwear": shoe,
+					"top_col": tones[i % tones.size()] if slot == "top" else "#c9c4b8", "pants_col": bottom_tint,
+					"shoes": "shoes_gum", "lab_view": view}
+				result["%s_%s_%s" % [body, slot, id]][slot] = id
+	return result
 
 
 func _look(o: String) -> Dictionary:
@@ -266,6 +326,8 @@ func _city_review(outfits: Array) -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	var game := (load("res://scenes/main.tscn") as PackedScene).instantiate() as EmpireGame
 	root.add_child(game)
+	while not game.startup_ready:
+		await get_tree().process_frame
 	if game.state == "title":
 		game._play()
 	game.ui.close_panel(true)
@@ -280,9 +342,9 @@ func _city_review(outfits: Array) -> void:
 	game.ui.open_style()
 	for o: String in outfits:
 		if audit_look.has(o):
-			game.ui._style_tab = "looks"
+			game.ui._style_tab = String(audit_look[o].get("lab_tab", "looks"))
 		else:
-			game.ui._style_tab = "clothes" if o.begins_with("a_") or o.begins_with("b_") else "character"
+			game.ui._style_tab = "tops" if o.begins_with("a_") or o.begins_with("b_") else "character"
 		game.ui._style_set(_look(o))
 		for view in [["portrait", true, 0.24], ["outfit", false, -0.22], ["rear", false, PI - 0.3]]:
 			if not view_filter.is_empty() and not view[0] in view_filter:
@@ -339,12 +401,20 @@ func _pose(o: String, p: String) -> void:
 		_:
 			for i in 50:
 				await get_tree().process_frame
+	if p == "idle_clip":
+		await _capture_idle_clip(o)
+		player.bot = null
+		return
 	_freeze(true)
+	if p == "blink" and rig._blink_index >= 0:
+		rig._face_mesh.set_blend_shape_value(rig._blink_index, 1.0)
 	if p in ["drive", "sit", "reach", "bent", "neck_turn"]:
 		_set_pose(p)
 	RenderingServer.render_loop_enabled = true
 	await get_tree().process_frame
 	var views: Array = Array(view_filter) if audit_look.has(o) and not view_filter.is_empty() else POSE_VIEWS[p]
+	if audit_look.get(o, {}).has("lab_view"):
+		views = [audit_look[o]["lab_view"]]
 	for v: String in views:
 		if not view_filter.is_empty() and v not in view_filter:
 			continue
@@ -355,7 +425,21 @@ func _pose(o: String, p: String) -> void:
 		root.get_texture().get_image().save_png("%s/%s__%s__%s%s.png" % [out, o, p, v, "__neutral" if neutral else ""])
 	if p == "idle":
 		stats[o] = _measure()
+		if hair_profile:
+			stats[o]["hair_profile"] = await _profile_hair(o)
 	player.bot = null
+
+
+func _capture_idle_clip(outfit: String) -> void:
+	var frames := "%s/%s_idle_clip" % [out, outfit]
+	DirAccess.make_dir_recursive_absolute(frames)
+	rig._next_blink = 0.62
+	rig._gaze_next = 0.40
+	_aim("eyes_close")
+	RenderingServer.render_loop_enabled = true
+	for frame in 82:
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("%s/f_%04d.png" % [frames, frame])
 
 
 ## Static test poses (pivot rotations, as the gameplay animation sets them).
@@ -417,6 +501,14 @@ func _aim(v: String) -> void:
 			target = (j["neck"] as Vector3) + Vector3(0, -0.03, 0)
 		"chest_mid":
 			target = (j["chest"] as Vector3).lerp(j["neck"], 0.45)
+		"product_top":
+			target = (j["pelvis"] as Vector3).lerp(j["neck"], 0.55)
+		"product_bottom":
+			target = (j["pelvis"] as Vector3).lerp((j["an_l"] as Vector3).lerp(j["an_r"], 0.5), 0.49)
+		"product_hair":
+			target = (j["neck"] as Vector3).lerp(j["head"], 0.52) - Vector3.UP * .005 - fwd * .012
+		"mouth":
+			target = (j["neck"] as Vector3).lerp(j["head"], 0.32) + fwd * 0.082
 		"brow":
 			target = (j["neck"] as Vector3).lerp(j["head"], 0.62) + fwd * 0.07
 		"hem":
@@ -441,6 +533,130 @@ func _aim(v: String) -> void:
 		# key light from just above and beside the camera: everything the camera sees is lit
 		var from := (cam.global_position - target).normalized() + Vector3.UP * 0.6 + right * 0.25
 		key.look_at_from_position(target + from, target, Vector3.UP)
+
+
+func _profile_hair(outfit: String) -> Dictionary:
+	_aim("hair_three_quarter")
+	var hairs: Array[MeshInstance3D] = []
+	for mesh: MeshInstance3D in rig.find_children("*", "MeshInstance3D", true, false):
+		if mesh.is_visible_in_tree() and (mesh.name.begins_with("Hair_") or mesh.name.begins_with("Groom_")):
+			hairs.append(mesh)
+	var viewport := root.get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(viewport, true)
+	var times := {}
+	for shown in [true, false, false, true]:
+		var label := "shown" if shown else "hidden"
+		if not times.has(label):
+			times[label] = []
+		for mesh in hairs:
+			mesh.visible = shown
+		for i in 18:
+			await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			if i >= 6:
+				times[label].append(RenderingServer.viewport_get_measured_render_time_gpu(viewport))
+	var result := {}
+	for label in times:
+		times[label].sort()
+		result["viewport_ms_" + label] = times[label][times[label].size() / 2]
+	for mesh in hairs:
+		mesh.visible = true
+	result["geometry_overdraw"] = await _hair_overdraw(outfit, hairs)
+	return result
+
+
+func _hair_overdraw(outfit: String, hairs: Array[MeshInstance3D]) -> Dictionary:
+	# Red counts submitted fragments. Green counts fragments surviving the
+	# coverage test, before early depth and per-sample MSAA rejection.
+	const TEST_LAYER := 1 << 19
+	const INCREMENT := 0.02
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_test_disabled, depth_draw_never, blend_add, fog_disabled;
+uniform sampler2D strand_map : filter_linear_mipmap, repeat_enable;
+uniform int coverage_mode = 0;
+uniform float cutoff = 0.0;
+void fragment() {
+	float retained = 1.0;
+	if (coverage_mode == 1) {
+		retained = step(cutoff, texture(strand_map, UV).a * UV2.x);
+	} else if (coverage_mode == 2) {
+		retained = step(0.015, smoothstep(0.015, 0.76, 1.0 - UV2.y));
+	} else if (coverage_mode == 3) {
+		retained = step(0.27, texture(strand_map, UV).a * (1.0 - UV2.y));
+	}
+	ALBEDO = vec3(0.02, 0.02 * retained, 0.0);
+	ALPHA = 1.0;
+}
+"""
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color.BLACK
+	environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var old_mask := cam.cull_mask
+	var old_env := cam.environment
+	var old_msaa: int = root.msaa_3d
+	var mesh_states := []
+	for mesh in hairs:
+		var old_surfaces: Array[Material] = []
+		mesh_states.append([mesh.layers, old_surfaces])
+		mesh.layers = TEST_LAYER
+		for surface in mesh.mesh.get_surface_count():
+			var original := mesh.get_surface_override_material(surface) as ShaderMaterial
+			old_surfaces.append(original)
+			var counter := ShaderMaterial.new()
+			counter.shader = shader
+			if original != null:
+				match original.shader.resource_path.get_file():
+					"hero_hair_rebuilt.gdshader":
+						counter.set_shader_parameter("coverage_mode", 1)
+						counter.set_shader_parameter("strand_map", original.get_shader_parameter("albedo_map"))
+						counter.set_shader_parameter("cutoff", 0.30 if original.get_shader_parameter("strand_cards") else 0.15)
+					"hero_scalp_fade.gdshader":
+						counter.set_shader_parameter("coverage_mode", 2)
+					"hero_hair_cards.gdshader":
+						counter.set_shader_parameter("coverage_mode", 3)
+						counter.set_shader_parameter("strand_map", original.get_shader_parameter("albedo_map"))
+			mesh.set_surface_override_material(surface, counter)
+	root.msaa_3d = Viewport.MSAA_DISABLED
+	cam.cull_mask = TEST_LAYER
+	cam.environment = environment
+	for i in 5:
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+	var frame: Image = root.get_texture().get_image()
+	frame.save_png("%s/%s__projected_hair_layers.png" % [out, outfit])
+	var n := 0
+	var sum := 0
+	var peak := 0
+	var covered_pixels := 0
+	var covered_sum := 0
+	var covered_peak := 0
+	for y in frame.get_height():
+		for x in frame.get_width():
+			var colour := frame.get_pixel(x, y).srgb_to_linear()
+			var layers := roundi(colour.r / INCREMENT)
+			var covered := roundi(colour.g / INCREMENT)
+			if layers > 0:
+				n += 1
+				sum += layers
+				peak = maxi(peak, layers)
+			if covered > 0:
+				covered_pixels += 1
+				covered_sum += covered
+				covered_peak = maxi(covered_peak, covered)
+	for i in hairs.size():
+		var mesh := hairs[i]
+		mesh.layers = mesh_states[i][0]
+		for surface in mesh.mesh.get_surface_count():
+			mesh.set_surface_override_material(surface, mesh_states[i][1][surface])
+	root.msaa_3d = old_msaa
+	cam.cull_mask = old_mask
+	cam.environment = old_env
+	return {"pixels": n, "mean_layers": float(sum) / maxi(1, n), "max_layers": peak,
+		"covered_pixels": covered_pixels, "mean_covered_layers": float(covered_sum) / maxi(1, covered_pixels),
+		"max_covered_layers": covered_peak}
 
 
 func _measure() -> Dictionary:
