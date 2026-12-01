@@ -68,14 +68,34 @@ def even_tone(a, strength=0.7, mid=36.0, broad=None):
     return np.clip(out, 0.0, 1.0), m
 
 
+def compact(doc, binary):
+    """Rewrite the binary chunk with only the bytes some bufferView uses (an
+    image replaced in place leaves its old payload behind otherwise)."""
+    out = bytearray()
+    for view in doc["bufferViews"]:
+        off = view.get("byteOffset", 0)
+        out.extend(b"\0" * (-len(out) % 4))
+        chunk = binary[off:off + view["byteLength"]]
+        view["byteOffset"] = len(out)
+        out.extend(chunk)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("glb", type=Path)
     ap.add_argument("hero")
     ap.add_argument("--strength", type=float, default=0.7)
     ap.add_argument("--dry", type=Path, help="only write the corrected texture here")
+    ap.add_argument("--compact-only", action="store_true", help="just drop unreferenced bytes")
     args = ap.parse_args()
     doc, binary = load_glb(args.glb)
+    if args.compact_only:
+        before = len(binary)
+        binary = compact(doc, binary)
+        save_glb(args.glb, doc, binary)
+        print(f"compacted {before} -> {len(binary)} bytes")
+        return
     name = f"face_{args.hero}_albedo"
     idx = next(i for i, im in enumerate(doc["images"]) if im.get("name") == name)
     view = doc["bufferViews"][doc["images"][idx]["bufferView"]]
@@ -95,6 +115,7 @@ def main():
     binary.extend(b"\0" * (-len(binary) % 4))
     view["byteOffset"], view["byteLength"] = len(binary), len(payload)
     binary.extend(payload)
+    binary = compact(doc, binary)
     save_glb(args.glb, doc, binary)
     stem = args.glb.stem
     (args.glb.parent / f"{stem}_{name}.png").write_bytes(payload)
