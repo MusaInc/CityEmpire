@@ -23,6 +23,7 @@ var out_dir := ""
 var metrics_only := false
 var hair_review := false
 var trace := false
+var time_rig := false  # drive CharacterRig._process by hand and time each call
 var _cam_off := Vector3(0.0, 0.25, 3.6)
 var _cam_pos := Vector3.ZERO
 var _cam_lerp := 0.28
@@ -63,6 +64,8 @@ func _go() -> void:
 			hair_review = true
 		elif a == "--metrics-only":
 			metrics_only = true
+		elif a == "--time-rig":
+			time_rig = true
 		elif a == "--trace":
 			trace = true
 
@@ -328,6 +331,8 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	var step_max := 0.0
 	var steps_log := []
 	var drop_max := 0.0
+	var proc_samples: Array[float] = []
+	var rig_us: Array[float] = []
 	if sc.begins_with("cut:"):
 		var cp := sc.split(":")
 		cut_to = Vector3.RIGHT.rotated(Vector3.UP, deg_to_rad(float(cp[1])))
@@ -353,10 +358,20 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 				events.erase(at)
 		if per_frame_cb.is_valid():
 			per_frame_cb.call(t)
-		await rig.posed
-		var dt: float = player.get_process_delta_time()
+		var dt: float
+		if time_rig:
+			rig.set_process(false)
+			await get_tree().process_frame
+			dt = player.get_process_delta_time()
+			var t0 := Time.get_ticks_usec()
+			rig._process(dt)
+			rig_us.append(float(Time.get_ticks_usec() - t0))
+		else:
+			await rig.posed
+			dt = player.get_process_delta_time()
 		t += dt
 		meter.sample(t, dt)
+		proc_samples.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
 		if t > 0.6:
 			var gt = rig._gait
 			drop_max = maxf(drop_max, rig._hip_drop)
@@ -406,6 +421,15 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	res["frames"] = frame_i
 	res["turn_time"] = snappedf(turn_time, 0.001)
 	res["step_max"] = snappedf(step_max, 0.001)
+	rig_us.sort()
+	if not rig_us.is_empty():
+		res["rig_us_median"] = rig_us[rig_us.size() / 2]
+		res["rig_us_p95"] = rig_us[int(rig_us.size() * 0.95)]
+	rig.set_process(true)
+	proc_samples.sort()
+	if not proc_samples.is_empty():
+		res["process_ms_median"] = snappedf(proc_samples[proc_samples.size() / 2], 0.001)
+		res["process_ms_p95"] = snappedf(proc_samples[int(proc_samples.size() * 0.95)], 0.001)
 	res["drop_max"] = snappedf(drop_max, 0.001)
 	if trace:
 		print("STEPS ", " ".join(steps_log))
