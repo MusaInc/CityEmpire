@@ -127,7 +127,6 @@ static func save_outfit(flags: Dictionary, look: Dictionary) -> void:
 		"footwear": look.get("footwear", "trainers")}
 	for k in ["top", "top_col", "pants_col", "shoes", "head", "eyewear", "accessory"]:
 		keep[k] = look.get(k, "")
-	keep["hairstyle"] = look.get("hairstyle", "bun")
 	outs.push_front(keep)
 	while outs.size() > 6:
 		outs.pop_back()

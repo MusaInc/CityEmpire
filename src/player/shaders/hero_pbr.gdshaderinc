@@ -18,6 +18,8 @@ uniform float hair_shadow_fill = 0.022;
 uniform vec2 eye_gaze = vec2(0.0);
 #endif
 #ifdef SKIN
+// Blue of the existing face ORM carries scalp (1) or beard relief (2).
+uniform int photo_head_surface = 0;
 uniform float skin_matte_floor = 0.62;
 uniform vec3 skin_scatter = vec3(0.42, 0.14, 0.062);
 #endif
@@ -130,7 +132,8 @@ void fragment() {
         ALBEDO *= inside_shade;  // the inside of the cloth, in its own shadow
     }
 #endif
-    float surface_roughness = has_roughness_map ? texture(roughness_map, UV).g : roughness;
+    vec4 surface_map = has_roughness_map ? texture(roughness_map, UV) : vec4(1.0, roughness, 0.0, 1.0);
+    float surface_roughness = surface_map.g;
     float wet_k = clamp(wetness, 0.0, 1.0);
     ROUGHNESS = mix(surface_roughness, max(0.24, surface_roughness - 0.22), wet_k);
     METALLIC = metallic;
@@ -141,10 +144,14 @@ void fragment() {
     float skin_fres = pow(max(1.0 - skin_ndv, 0.0001), 3.6);
     SPECULAR = mix(mix(0.21, 0.24, surface_definition), 0.52, wet_k * 0.7);
     ROUGHNESS = max(ROUGHNESS, mix(skin_matte_floor, 0.30, wet_k));   // dry skin is never glossy
-    CLEARCOAT = wet_k * 0.42;
+    float scalp_coverage = photo_head_surface == 1 ? surface_map.b : 0.0;
+    float beard_coverage = photo_head_surface == 2 ? surface_map.b : 0.0;
+    SPECULAR = mix(SPECULAR, 0.15, max(scalp_coverage, beard_coverage * 0.92));
+    ROUGHNESS = mix(ROUGHNESS, max(ROUGHNESS, 0.66), beard_coverage);
+    CLEARCOAT = wet_k * 0.42 * (1.0 - 0.6 * max(scalp_coverage, beard_coverage));
     CLEARCOAT_ROUGHNESS = mix(0.22, 0.09, wet_k);
-    ALBEDO = ALBEDO * vec3(1.01, 0.995, 0.98) * (1.0 - 0.05 * wet_k) + ALBEDO * vec3(0.052, 0.038, 0.030) * skin_fres;
-    BACKLIGHT = ALBEDO * skin_scatter;
+    ALBEDO = ALBEDO * vec3(1.01, 0.995, 0.98) * (1.0 - 0.05 * wet_k) + ALBEDO * vec3(0.052, 0.038, 0.030) * skin_fres * (1.0 - scalp_coverage);
+    BACKLIGHT = ALBEDO * skin_scatter * (1.0 - 0.88 * scalp_coverage);
     EMISSION += ALBEDO * mix(0.006, 0.004, night);   // (0.02 flattened the shading into plastic)
 #elif defined(EYE)
     // Wet dome cornea with crisp twin catchlights + subtle lower-meniscus moisture sheen.

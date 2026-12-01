@@ -112,6 +112,8 @@ const CLOSE := {
 	"shoe_back": [Vector3(0.49, 0.22, -0.71), "feet", 31.0],
 	"hair_back": [Vector3(0.39, 0.13, -0.75), "face", 27.0],
 	"head_left": [Vector3(-0.95, 0.04, 0.12), "face", 24.0],
+	"chin_underside": [Vector3(.28, -.34, .58), "jaw_fit", 25.0],
+	"jaw_profile": [Vector3(.63, -.08, .045), "jaw_fit", 25.0],
 	"hair_front": [Vector3(0, 0.035, 0.94), "hair_fit", 27.0],
 	"hair_side": [Vector3(0.94, 0.035, 0), "hair_fit", 27.0],
 	"hair_rear": [Vector3(0, 0.035, -0.94), "hair_fit", 27.0],
@@ -264,8 +266,6 @@ func _wardrobe_items() -> Dictionary:
 		var trousers := "jeans" if body == "a" else "widejeans"
 		var shoe := "trainers" if body == "a" else "streettrainers"
 		var groups := {"top": HeroLook.tops_for(body), "trousers": HeroLook.bottoms_for(body), "footwear": HeroLook.footwear_for(body)}
-		if body == "b":
-			groups["hairstyle"] = HeroLook.JULES_HAIR
 		for slot in groups:
 			for i in groups[slot].size():
 				var id: String = groups[slot][i][0]
@@ -273,7 +273,7 @@ func _wardrobe_items() -> Dictionary:
 					continue
 				var bottom_tint := "#3f576e" if "jeans" in id or "denim" in id else ("#877d61" if id in ["chinos", "tailored", "cargo"] else "#404852")
 				var view: String = {"top": "product_top", "trousers": "product_bottom",
-					"footwear": "product_footwear", "hairstyle": "product_hair"}[slot]
+					"footwear": "product_footwear"}[slot]
 				if HeroLook.is_dress(id):
 					view = "three_quarter"
 				result["%s_%s_%s" % [body, slot, id]] = {"body": body, "top": jacket, "trousers": trousers, "footwear": shoe,
@@ -495,6 +495,8 @@ func _aim(v: String) -> void:
 			target = (j["chest"] as Vector3).lerp(j["neck"], 0.22)
 		"face":
 			target = (j["neck"] as Vector3).lerp(j["head"], 0.5) + fwd * 0.05
+		"jaw_fit":
+			target = (j["neck"] as Vector3).lerp(j["head"], 0.28) + fwd * .062
 		"hair_fit":
 			target = (j["neck"] as Vector3).lerp(j["head"], 0.48) + fwd * 0.027
 		"collar":
@@ -609,6 +611,10 @@ void fragment() {
 			counter.shader = shader
 			if original != null:
 				match original.shader.resource_path.get_file():
+					"hero_hair_direct.gdshader":
+						counter.set_shader_parameter("coverage_mode", 1)
+						counter.set_shader_parameter("strand_map", original.get_shader_parameter("albedo_map"))
+						counter.set_shader_parameter("cutoff", original.get_shader_parameter("coverage_cutoff"))
 					"hero_hair_rebuilt.gdshader":
 						counter.set_shader_parameter("coverage_mode", 1)
 						counter.set_shader_parameter("strand_map", original.get_shader_parameter("albedo_map"))

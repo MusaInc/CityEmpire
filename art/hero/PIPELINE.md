@@ -1,6 +1,15 @@
 # WorldState character & clothing pipeline
 
 Blender exports both WorldState builds from `tools/blender/build_character.py`.
+
+The current Ade and Jules assets use the final photographic head bake in
+`tools/blender/refine_photographic_heads.py`. Run it against fresh source GLBs
+before shipping the character assets. This step bakes Jules's permanent scalp
+into her skinned head, removes the old hairstyle meshes, and fits a small bun and
+close-range strand detail to the corrected scalp.
+The approved Ade crop is built separately with `tools/blender/direct_hair.py`.
+See [the character head and licence record](../../docs/DIRECT_HAIR_INTEGRATION.md).
+
 Each build contains five faces, seven hairstyles, the wardrobe and fitted
 accessories around the same 17-bone gameplay skeleton. The editable projects
 are `art/hero/courier.blend` and `art/hero/courier_b.blend`, with the matching

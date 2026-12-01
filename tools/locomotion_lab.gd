@@ -176,8 +176,6 @@ func _apply_hero(body: String) -> void:
 		sel["trousers"] = "relaxeddenim"
 		sel["footwear"] = "streettrainers"
 		sel["top_col"] = "#5091d8" if hair_review else "#d9cbb9"
-		if hair_review:
-			sel["hairstyle"] = "ponytail"
 		sel["pants_col"] = "#365172"
 		sel["shoes"] = "shoes_classic"
 	rig.apply_look(HeroLook.build(sel))
@@ -298,7 +296,21 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	var hip_y_min := INF
 	var hip_y_max := -INF
 	_cam_pos = player.global_position + _cam_off
-	var pony_motion_peak := 0.0
+	var spring_peaks := {}
+	var spring_signals := {}
+	if hair_review:
+		for spring: DMWBWiggleRotationModifier3D in rig._direct_groom.get("springs", []):
+			if not spring.active:
+				continue
+			var name := spring.bone_name
+			var bone := rig.skeleton.find_bone(name)
+			var rest := rig.skeleton.get_bone_rest(bone).basis.get_rotation_quaternion()
+			spring_peaks[name] = 0.0
+			var measure := func() -> void:
+				var pose := rig.skeleton.get_bone_pose_rotation(bone)
+				spring_peaks[name] = maxf(spring_peaks[name], rad_to_deg(rest.angle_to(pose)))
+			spring.modification_processed.connect(measure)
+			spring_signals[spring] = measure
 
 	while t < secs:
 		for at in events.keys():
@@ -311,8 +323,6 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 		var dt: float = player.get_process_delta_time()
 		t += dt
 		meter.sample(t, dt)
-		if hair_review:
-			pony_motion_peak = maxf(pony_motion_peak, rad_to_deg(rig._pony_angles.length()))
 		if t > 0.5:
 			var hy: float = (rig.bones["hips"] as Node3D).position.y
 			hip_y_min = minf(hip_y_min, hy)
@@ -332,5 +342,7 @@ func _run_scenario(label: String, sc: String) -> Dictionary:
 	res["bob_mm"] = snappedf((hip_y_max - hip_y_min) * 1000.0 if hip_y_max > hip_y_min else 0.0, 0.1)
 	res["frames"] = frame_i
 	if hair_review:
-		res["pony_motion_peak_deg"] = pony_motion_peak
+		res["direct_hair_peak_deg"] = spring_peaks
+		for spring in spring_signals:
+			spring.modification_processed.disconnect(spring_signals[spring])
 	return res

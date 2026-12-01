@@ -2486,8 +2486,6 @@ func open_style(first := false) -> void:
 			_style_collection(body, l)
 		"character":
 			_style_choices(body, "", HeroLook.CHARACTERS, l, "body", 2)
-			if not first and l["body"] == "b":
-				_style_choices(body, "Hairstyle", HeroLook.JULES_HAIR, l, "hairstyle", 2)
 		"tops":
 			var build_b := String(l["body"]) == "b"
 			if build_b:
@@ -2523,7 +2521,7 @@ func open_style(first := false) -> void:
 				var outfit_body := String(od.get("body", l["body"]))
 				var outfit_top := HeroLook.top_for(outfit_body, String(od.get("top", "")))
 				var action := Showroom.button("%s · %s" % [HeroLook.label(HeroLook.CHARACTERS, outfit_body), HeroLook.label(HeroLook.tops_for(outfit_body), outfit_top)],
-					func(): _style_set({"trousers": "auto", "footwear": "trainers", "hairstyle": "bun"}.merged(od, true)))
+					func(): _style_set({"trousers": "auto", "footwear": "trainers"}.merged(od, true)))
 				action.alignment = HORIZONTAL_ALIGNMENT_LEFT
 				action.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 				body.add_child(action)
@@ -2755,7 +2753,7 @@ func _style_choices(v: VBoxContainer, title: String, list: Array, l: Dictionary,
 		if key == "body":
 			var image := "res://assets/ui/hero_outfits/%s.jpg" % ("ade_casual" if it[0] == "a" else "jules_casual")
 			g.add_child(Showroom.item(label, image, w, action, selected))
-		elif key in ["top", "trousers", "footwear", "hairstyle"] and it[0] != "auto":
+		elif key in ["top", "trousers", "footwear"] and it[0] != "auto":
 			var image := Showroom.ART + "%s_%s_%s.jpg" % [body, key, it[0]]
 			g.add_child(Showroom.item(label, image, w, action, selected))
 		else:

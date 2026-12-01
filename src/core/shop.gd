@@ -56,7 +56,7 @@ const OTHER_ITEMS := [
 		"hair": Color(0.085, 0.068, 0.060), "eyes": Color(0.38, 0.23, 0.12), "price": 0},
 	{"id": "hero_remy", "slot": "hero", "name": "Remy", "face": "remy", "style": "pixie", "body": "b", "skin": Color(0.5, 0.33, 0.22),
 		"hair": Color(0.11, 0.082, 0.062), "eyes": Color(0.42, 0.25, 0.12), "price": 0},
-	{"id": "hero_jules", "slot": "hero", "name": "Jules", "face": "jules", "style": "bun", "body": "b", "skin": Color(0.8, 0.5, 0.355),
+	{"id": "hero_jules", "slot": "hero", "name": "Jules", "face": "jules", "style": "integrated", "body": "b", "skin": Color(0.8, 0.5, 0.355),
 		"hair": Color(0.175, 0.118, 0.086), "eyes": Color(0.54, 0.34, 0.17), "price": 0},
 	# Hair (character.glb Hair_<style>_<face>: every cut is fitted to every
 	# face's own scalp). Natural = the face's own cut; the colour stays the

@@ -113,17 +113,15 @@ var _rag_low := 0.0  # 0 = pelvis at the capsule's centre, 1 = lying on the grou
 var _hero_materials: Array[Dictionary] = []
 var _mesh_materials: Dictionary = {}
 var _hero_meshes: Array[MeshInstance3D] = []
+const DirectGroom := preload("res://src/player/direct_hero_groom.gd")
+var _direct_groom: Dictionary
+
 var _garment_bends: Array[Dictionary] = []
 var _clavicles := {}
 var _moving_hems: Array[Dictionary] = []
 var _upper_arm_length := 0.29
 var _forearm_length := 0.26
 var _cloth_materials: Array[ShaderMaterial] = []
-var _loose_hair_material: ShaderMaterial
-var _hair_head := Vector3.ZERO
-var _hair_drive := Vector3.ZERO
-var _hair_sway := Vector3.ZERO
-var _hair_sway_velocity := Vector3.ZERO
 var _face_mesh: MeshInstance3D
 var _eye_material: ShaderMaterial
 var _eye_gaze := Vector2.ZERO
@@ -152,12 +150,6 @@ var _angvel := {}   # bone -> Vector3 (angular velocity, parent space)
 var _body_basis := Basis()
 var _facing := Vector3.FORWARD
 var _prev_vel := Vector3.ZERO
-const PONY_BONES := [&"b_pony_base", &"b_pony_mid", &"b_pony_tip"]
-var _pony_indices := PackedInt32Array()
-var _pony_mesh: MeshInstance3D
-var _pony_turn := Vector3.ZERO
-var _pony_angles := Vector3.ZERO
-var _pony_velocity := Vector3.ZERO
 var _accel := Vector3.ZERO
 var _yaw_rate := 0.0
 var _prev_facing_angle := 0.0
@@ -396,6 +388,31 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			continue
 		var material := ShaderMaterial.new()
 		var name_key := source.resource_name
+		if name_key.begins_with("JulesHair_"):
+			material.shader = preload("res://src/player/shaders/hero_jules_hair.gdshader")
+			material.set_shader_parameter("tied_bun", name_key == "JulesHair_Bun")
+			mi.set_surface_override_material(surface, material)
+			continue
+		if name_key.begins_with("hero_hair_direct_"):
+			var key := name_key.trim_prefix("hero_hair_direct_").split("_")
+			var cards := key[0] == "cards"
+			var maps := DirectGroom.ROOT + "direct_%s_%s_" % [key[1], key[0]]
+			material.shader = preload("res://src/player/shaders/hero_hair_direct.gdshader")
+			for map in ["albedo", "control", "detail"]:
+				material.set_shader_parameter(map + "_map", load(maps + map + ".png"))
+			var pigment := Color(0.225, 0.178, 0.138)
+			var reference := Color(0.093, 0.070, 0.055)
+			material.set_shader_parameter("pigment", pigment)
+			material.set_shader_parameter("strand_cards", cards)
+			material.set_shader_parameter("fade_hairline", not cards)
+			material.set_shader_parameter("coverage_cutoff", 0.28 if cards else 0.15)
+			var entry := {"material": material, "region": "hair", "reference": reference,
+				"albedo_map": null, "is_scalp": not cards}
+			mi.set_surface_override_material(surface, material)
+			_mesh_materials[source] = entry
+			_hero_materials.append(entry)
+			installed.append(entry)
+			continue
 		if name_key.begins_with("hero_hair_rebuilt_"):
 			var key := name_key.trim_prefix("hero_hair_rebuilt_").split("_")
 			var jules := key[1] == "jules"
@@ -418,7 +435,6 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 		var build_b := body_type == "b"
 		var is_hair := name_key.begins_with("hero_hair_") and not name_key.begins_with("hero_hair_tie")
 		var scan_hair := name_key in ["hero_hair_ade_crop", "hero_hair_cards_ade"]
-		var loose_hair := name_key == "hero_hair_cards_jules"
 		var short_hair := (name_key in ["hero_hair_buzz", "hero_hair_crop", "hero_hair_fade", "hero_hair_ade_crop", "hero_hair_bun"]
 			or (build_b and name_key.begins_with("hero_hair_ponytail")))
 		var is_skin := name_key in SKIN_MATERIALS or name_key.begins_with("hero_skin_face")
@@ -436,10 +452,7 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 		material.shader = load("res://src/player/shaders/" + shader_name + ".gdshader")
 		material.set_shader_parameter("base_color", source.albedo_color)
 		material.set_shader_parameter("roughness", source.roughness)
-		if loose_hair:
-			material.set_shader_parameter("hair_shadow_fill", 0.19)
-			material.set_shader_parameter("hair_highlight_softness", 0.72)
-		elif scan_hair:
+		if scan_hair:
 			material.set_shader_parameter("hair_shadow_fill", 0.065)
 			if name_key == "hero_hair_cards_ade":
 				material.set_shader_parameter("hair_highlight_softness", 0.34)
@@ -448,6 +461,8 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			material.set_shader_parameter("base_color", source.albedo_color * 0.79)
 		if (build_b and not face_skin) or is_hair:
 			material.set_shader_parameter("surface_definition", 1.0)
+		if name_key in ["hero_skin_face_ade", "hero_skin_face_jules"]:
+			material.set_shader_parameter("photo_head_surface", 1 if build_b else 2)
 		if name_key.begins_with("hero_skin_face"):
 			material.set_shader_parameter("surface_definition", 1.0)
 			material.set_shader_parameter("rim_strength", 0.095)
@@ -589,10 +604,7 @@ func _install_hero_materials(mi: MeshInstance3D) -> void:
 			material.set_shader_parameter("roughness", clampf(source.roughness, 0.44, 0.62))
 			material.set_shader_parameter("rim_strength", 0.14 if stubble else 0.19)
 			region = "hair"  # per-style strand textures (build_character.hair_material)
-			# The loose atlas already carries a dark brown strand colour.
-			reference = source.albedo_color.darkened(0.28) if loose_hair else source.albedo_color
-		if loose_hair:
-			material.set_shader_parameter("rim_strength", 0.14)
+			reference = source.albedo_color
 		if scan_hair:
 			material.set_shader_parameter("base_color", Color.WHITE)
 			material.set_shader_parameter("hair_fibres", 0.48)
@@ -828,8 +840,6 @@ func _show_variants() -> void:
 	if hat_fitted and HAT_HAIR.has(hat):
 		style = HAT_HAIR[hat].get(style, HAT_HAIR[hat].get("*", style))
 	_cloth_materials.clear()
-	var previous_hair_material := _loose_hair_material
-	_loose_hair_material = null
 	_garment_bends.clear()
 	_moving_hems.clear()
 	_face_mesh = null
@@ -841,6 +851,9 @@ func _show_variants() -> void:
 		_midi_lining.set_blend_shape_value(_midi_lining_index, 0.0)
 	_midi_lining = null
 	_midi_lining_index = -1
+	var jules_detail_visible := face == "jules" and hat == "" and not mask in Shop.HAIR_MASKS
+	var direct_visible := not _direct_groom.is_empty() and style == "crop" and face == "ade" \
+		and hat == "" and eyewear != "headphones" and not mask in Shop.HAIR_MASKS
 	for mi in _hero_meshes:
 		var n := String(mi.name)
 		if n == "Top_Collar":
@@ -914,10 +927,15 @@ func _show_variants() -> void:
 				_blink_index = mi.find_blend_shape_by_name("Blink")
 				_smile_index = mi.find_blend_shape_by_name("Smile")
 				_focus_index = mi.find_blend_shape_by_name("Focus")
+		elif n.begins_with("Hair_direct_"):
+			mi.visible = direct_visible
+		elif n.begins_with("JulesHair_"):
+			mi.visible = jules_detail_visible
 		elif n.begins_with("Hair_") or n.begins_with("Groom_"):
 			var style_face := "%s_%s" % [style, face]
 			mi.visible = n.ends_with("_" + style_face) and not mask in Shop.HAIR_MASKS and (hat not in ["beanie", "cap"] or hat_fitted)
-			if n.begins_with("Groom_") and hat in ["cap", "beanie"]:
+			if (n.begins_with("Groom_") and hat in ["cap", "beanie"]) \
+				or (direct_visible and n == "Groom_crop_ade"):
 				mi.visible = false
 		elif n.begins_with("Acc_"):
 			var bits := n.split("_")
@@ -954,15 +972,15 @@ func _show_variants() -> void:
 				if index >= 0:
 					_garment_bends.append({"mesh": mi, "index": index, "bone": GARMENT_BENDS[shape],
 						"driver": shape.get_slice("_", 0)})
-		if mi.visible and (n.begins_with("Top") or n.begins_with("Hair_") or n.begins_with("Groom_") or n.ends_with("skirt") or n.ends_with("mini")):
+		if mi.visible and (n.begins_with("Top") or n.ends_with("skirt") or n.ends_with("mini")):
 			for entry: Dictionary in mi.get_meta(&"hero_surfaces", []):
 				var material: ShaderMaterial = entry.material
-				if n in ["Hair_shoulder_jules", "Groom_shoulder_jules"]:
-					_loose_hair_material = material
-				elif not _cloth_materials.has(material):
+				if not _cloth_materials.has(material):
 					_cloth_materials.append(material)
-	if previous_hair_material != _loose_hair_material:
-		_reset_hair_sway()
+	for spring in _direct_groom.get("springs", []):
+		if spring.active != direct_visible:
+			spring.reset()
+			spring.active = direct_visible
 
 
 ## Hair worn under a fitted hat: style -> style ("*" = any style).
@@ -1065,13 +1083,20 @@ func _load_parts() -> Dictionary:
 				if mesh_name.begins_with(short_style):
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					break
-			if mesh_name.begins_with("Groom_") and mesh_name != "Groom_shoulder_jules":
-				mi.visibility_range_end = 10.5 if mesh_name in ["Groom_crop_ade", "Groom_ponytail_jules"] else 5.5
+			if mesh_name == "JulesHair_Detail":
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				mi.visibility_range_end = 3.5
+				mi.visibility_range_end_margin = 0.45
+			elif mesh_name.begins_with("Groom_") and mesh_name != "Groom_shoulder_jules":
+				mi.visibility_range_end = 10.5 if mesh_name == "Groom_crop_ade" else 5.5
 				mi.visibility_range_end_margin = 0.65
 			elif mesh_name.ends_with("_Topstitch"):
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				mi.visibility_range_end = 2.25
 				mi.visibility_range_end_margin = 0.45
+		if body_type == "a":
+			_direct_groom = DirectGroom.install(skeleton, HERO_LIGHT_LAYER)
+			_hero_meshes.append_array(_direct_groom.get("meshes", []))
 	for child in inst.find_children("*", "MeshInstance3D", true, false):
 		var key := String(child.name).to_lower()
 		child.get_parent().remove_child(child)
@@ -1093,10 +1118,10 @@ func _swap_body(b: String) -> void:
 	_hero_materials.clear()
 	_mesh_materials.clear()
 	_hero_meshes.clear()
+	_direct_groom = {}
 	_garment_bends.clear()
 	_moving_hems.clear()
 	_cloth_materials.clear()
-	_loose_hair_material = null
 	_acc_names.clear()
 	_skel_idx.clear()
 	_skel_fix.clear()
@@ -1117,19 +1142,6 @@ func _swap_body(b: String) -> void:
 func _bind_skeleton() -> void:
 	if skeleton == null:
 		return
-	_pony_indices.clear()
-	_pony_mesh = null
-	_pony_turn = Vector3.ZERO
-	_pony_angles = Vector3.ZERO
-	_pony_velocity = Vector3.ZERO
-	for bone_name in PONY_BONES:
-		var index := skeleton.find_bone(bone_name)
-		if index >= 0:
-			_pony_indices.append(index)
-	for mesh in _hero_meshes:
-		if mesh.name == &"Groom_ponytail_jules":
-			_pony_mesh = mesh
-			break
 	_fit_body_pivots()
 	var a_pose := {}
 	for b in BONES:
@@ -1604,10 +1616,8 @@ func _knockout_ragdoll(speed: float) -> void:
 
 
 func _on_respawned() -> void:
-	_reset_hair_sway()
-	_pony_turn = Vector3.ZERO
-	_pony_angles = Vector3.ZERO
-	_pony_velocity = Vector3.ZERO
+	for spring in _direct_groom.get("springs", []):
+		spring.reset()
 	_edge = 0.0
 	_edge_goal = 0.0
 	_edge_probe = 0.0
@@ -1757,7 +1767,6 @@ func _process(dt: float) -> void:
 	_update_scarf(dt)
 	_update_cloth(dt)
 	_sync_skeleton()
-	_update_ponytail(dt)
 	# Closed hands on the line, and loose fists when running or flying (open
 	# flat palms read as waving); open hands when standing.
 	# Gliding, the free hands open flat like wing tips.
@@ -4409,102 +4418,8 @@ func _update_cloth(dt: float) -> void:
 		material.set_shader_parameter("cloth_drag", cloth)
 		material.set_shader_parameter("cloth_flutter", flutter)
 		material.set_shader_parameter("cloth_time", _cloth_t)
-	if _loose_hair_material != null:
-		_update_loose_hair(dt, (bones["head"] as Node3D).global_basis.orthonormalized(), flutter)
 
 
-func _reset_hair_sway() -> void:
-	_hair_head = Vector3.ZERO
-	_hair_drive = Vector3.ZERO
-	_hair_sway = Vector3.ZERO
-	_hair_sway_velocity = Vector3.ZERO
-
-
-func _update_ponytail(dt: float) -> void:
-	if _pony_indices.size() != PONY_BONES.size() or not is_instance_valid(_pony_mesh):
-		return
-	if not _pony_mesh.is_visible_in_tree() or dt <= 0.0:
-		_pony_turn = Vector3.ZERO
-		_pony_angles = Vector3.ZERO
-		_pony_velocity = Vector3.ZERO
-		return
-
-	var head := (bones["head"] as Node3D).global_basis.orthonormalized()
-	var turn := Vector3.ZERO if _pony_turn == Vector3.ZERO else head.inverse() * ((head.z - _pony_turn) / dt)
-	_pony_turn = head.z
-	var acceleration := head.inverse() * _accel
-	var target := Vector3(
-		clampf(acceleration.z * 0.006, -0.035, 0.075),
-		clampf(-turn.x * 0.040, -0.19, 0.19),
-		clampf(-acceleration.x * 0.010, -0.14, 0.14))
-	# Closed-form critical damping keeps turn response consistent at 30 and 60 Hz.
-	var rate := 13.0
-	var decay := exp(-rate * dt)
-	var offset := _pony_angles - target
-	var mixed := _pony_velocity + rate * offset
-	_pony_angles = target + (offset + mixed * dt) * decay
-	_pony_velocity = (_pony_velocity - rate * mixed * dt) * decay
-
-	_pose_ponytail()
-	# The lower two joint centres stand in for the skinned bundles. Test
-	# their front edge against a conservative rear envelope of the neck
-	# and upper back, in the posed torso's frame.
-	var chest: Node3D = bones["chest"]
-	var back := chest.global_basis.z.normalized()
-	var neck: Node3D = bones["neck"]
-	var clearance := INF
-	for part in range(1, _pony_indices.size()):
-		var joint := skeleton.get_bone_global_pose(_pony_indices[part]).origin
-		var point := skeleton.to_global(joint)
-		var radius := 0.036 if part == 1 else 0.028
-		clearance = minf(clearance, (point - neck.global_position).dot(back) - radius)
-	if clearance < 0.039:
-		var retained := smoothstep(0.018, 0.039, clearance)
-		_pony_angles *= retained
-		_pony_velocity *= retained
-		_pose_ponytail()
-
-
-func _pose_ponytail() -> void:
-	var head_index: int = _skel_idx.get("head", -1)
-	if head_index < 0:
-		return
-	var head_rest := skeleton.get_bone_global_rest(head_index).basis
-	for part in _pony_indices.size():
-		var index := _pony_indices[part]
-		var rest := skeleton.get_bone_rest(index).basis.get_rotation_quaternion()
-		var local_axes := skeleton.get_bone_global_rest(index).basis.inverse() * head_rest
-		var amount := 0.32 + 0.22 * part
-		var bend := local_axes.get_rotation_quaternion()
-		var rotation := bend * Quaternion.from_euler(_pony_angles * amount) * bend.inverse()
-		skeleton.set_bone_pose_rotation(index, rest * rotation)
-
-
-func _update_loose_hair(dt: float, head_basis: Basis, flutter: float) -> void:
-	var head := head_basis.z
-	if _hair_head == Vector3.ZERO:
-		_hair_head = head
-	# Weight the angular swing by the authored UV2 tip weights in the shader.
-	# Each side swings in the head's turn plane and settles against the shoulders.
-	var tip_velocity := (_hair_head - head) / dt
-	var target := (tip_velocity - head * tip_velocity.dot(head)).limit_length(5.5) * 0.034
-	# Horizontal inertia bends the existing tip weights as the body
-	# accelerates and brakes. Vertical step impacts stay with the torso.
-	var horizontal_accel := Vector3(_accel.x, 0.0, _accel.z)
-	target -= horizontal_accel.limit_length(12.0) * 0.0032
-	_hair_head = head
-	_hair_drive = _hair_drive.lerp(target, 1.0 - exp(-24.0 * dt))
-	var step := minf(dt, 1.0 / 30.0)
-	_hair_sway_velocity += ((_hair_drive - _hair_sway) * 105.0 - _hair_sway_velocity * 16.0) * step
-	_hair_sway += _hair_sway_velocity * step
-	var drift := Vector3(cloth.x, cloth.y * 0.28, cloth.z)
-	var drag := (_hair_sway + drift * 0.43).limit_length(0.135)
-	_loose_hair_material.set_shader_parameter("cloth_drag", drag)
-	_loose_hair_material.set_shader_parameter("cloth_flutter", flutter * 0.64)
-	_loose_hair_material.set_shader_parameter("cloth_time", _cloth_t)
-
-
-## Landings and wall hits shake the fabric (the hem bounces and settles).
 func cloth_kick(v: Vector3) -> void:
 	_cloth_v += v
 
