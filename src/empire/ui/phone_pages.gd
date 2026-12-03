@@ -333,7 +333,7 @@ static func businesses_root(ph: Phone, body: VBoxContainer) -> void:
 	var fc := G.card(18, 0)
 	var fr := G.hbox(30)
 	fr.add_child(G.figure("Sales · 7 days", EmpireData.money(rev), null, "title3"))
-	fr.add_child(G.figure("Profit · 7 days", EmpireData.money(prof, true), G.GREEN if prof >= 0.0 else G.RED, "title3"))
+	fr.add_child(G.figure("Profit · 7 days", EmpireData.money(prof), G.GREEN if prof >= 0.0 else G.RED, "title3"))
 	fr.add_child(G.figure("Stage", String(Progression.current(e).get("name", "")), null, "title3"))
 	(fc[1] as VBoxContainer).add_child(fr)
 	v.add_child(fc[0])

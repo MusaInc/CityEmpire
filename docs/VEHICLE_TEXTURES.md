@@ -1,6 +1,6 @@
 # Vehicle texture pipeline
 
-Answers `VEHICLE_TEXTURE_REPORT.md` (2026-11-24: 91 vehicle GLBs, no images,
+Answers `history/VEHICLE_TEXTURE_REPORT.md` (2026-11-24: 91 vehicle GLBs, no images,
 collapsed UVs). All 91 now carry a real Blender unwrap and, except the door
 entries (which reuse their body's), their own Blender bake.
 

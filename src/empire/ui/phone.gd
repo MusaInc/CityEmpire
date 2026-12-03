@@ -816,7 +816,11 @@ func _subtitle() -> String:
 	var e := game.empire
 	match section:
 		"home":
-			return "Day %d · %s %s" % [e.day, e.weekday(), e.clock_text()]
+			# (The day and time are in the bar above: the weather and where
+			# you've got to instead.)
+			var wd := String(CityLife.weather_def(e.weather).get("name", ""))
+			var stage := String(Progression.current(e).get("name", ""))
+			return wd + (" · " if wd != "" and stage != "" else "") + stage
 		"businesses":
 			return "%d business%s · %s" % [e.businesses.size(), "" if e.businesses.size() == 1 else "es", Company.name_of(e)]
 		"bank":

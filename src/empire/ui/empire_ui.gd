@@ -375,7 +375,9 @@ func update_hud() -> void:
 		_clock.text = clock_txt
 	var wname := String(CityLife.weather_def(e.weather).get("name", ""))
 	var hr := e.hour()
-	if (hr < 6.0 or hr >= 20.0) and wname in ["Sunny", "Heatwave"]:
+	# (Night only once the long sunset has gone: it said "Clear night" at
+	# 20:00 with the sun still up.)
+	if (hr < Atmosphere.SUNRISE + 0.5 or hr >= Atmosphere.SUNSET + 0.5) and wname in ["Sunny", "Heatwave"]:
 		wname = "Clear night" if wname == "Sunny" else "Warm night"
 	if _hud_cache.get("weather") != wname:
 		_hud_cache["weather"] = wname
@@ -3012,7 +3014,7 @@ func _settings_panel() -> void:
 	hp.add_child(S.button("On" if Settings.haptics else "Off", func():
 		Settings.haptics = not Settings.haptics
 		Settings.save()
-		_settings_panel()))
+		_settings_panel(), Settings.haptics))
 	v.add_child(hp)
 	var rm := S.hbox(10)
 	rm.add_child(_fixed("Reduce motion", SETTINGS_LABEL_W, 18, S.MUTED))
@@ -3021,7 +3023,7 @@ func _settings_panel() -> void:
 		Settings.save()
 		if game and game.chase:
 			game.chase.reduce_motion = Settings.reduce_motion   # (the driving camera keeps its own copy)
-		_settings_panel()))
+		_settings_panel(), Settings.reduce_motion))
 	rm.add_child(S.label("no camera shake or speed streaks", 15, S.MUTED))
 	v.add_child(rm)
 	for pair in [["Music", "music_volume"], ["Sound", "sfx_volume"]]:

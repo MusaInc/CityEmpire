@@ -338,6 +338,7 @@ func scenario_vd() -> void:
 		car.angular_velocity = Vector3.ZERO
 		car.brake = 1.0
 		return absf(car.speed) < 0.5, 20.0)
+	car.brake = 0.0   # (later scenarios drive this car)
 	game.empire.personal_cash += 50000.0
 	var q := game.repair_quote(vid)
 	print("    quote: ", q)
