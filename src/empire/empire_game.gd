@@ -259,6 +259,8 @@ func _ready() -> void:
 	world.set_viewer(camera)
 	chase = ChaseCamera.new()
 	chase.name = "ChaseCamera"
+	chase.reduce_motion = Settings.reduce_motion
+	Settings.changed.connect(func(): chase.reduce_motion = Settings.reduce_motion)
 	add_child(chase)
 	var lens := LensFx.new()
 	lens.name = "DrivingLens"
@@ -892,6 +894,8 @@ func _after_start() -> void:
 		elif pn.begins_with("style"):
 			ui._style_tab = pn.get_slice(":", 1) if ":" in pn else "character"
 			ui.open_style()
+		elif pn == "settings":
+			ui._settings_panel()
 		elif pn == "brand":
 			ui.open_brand()
 		elif pn == "hq":
@@ -1218,9 +1222,18 @@ func occupier(unit_id: String) -> Dictionary:
 func _sync_weather() -> void:
 	if args.has("weather") or state == "title":
 		return
-	var sky := String(CityLife.weather_def(empire.weather).get("sky", "clear"))
-	var h := empire.hour()
-	match empire.weather:
+	var sky := sky_for(empire.weather, empire.hour(), empire.day)
+	if atmosphere.weather != sky:
+		atmosphere.set_weather(sky, state != "play")
+
+
+## The sky over the day for the city's weather: rain and storms build
+## through the morning and break in the late afternoon, fog lifts by late
+## morning, and dry days get a passing sun shower about one half-hour in
+## nine (picked per day and slot, so it's the same on a reload).
+static func sky_for(weather: String, h: float, day: int) -> String:
+	var sky := String(CityLife.weather_def(weather).get("sky", "clear"))
+	match weather:
 		"rain":
 			if h < 10.0:
 				sky = "cloudy"
@@ -1234,14 +1247,11 @@ func _sync_weather() -> void:
 		"foggy":
 			if h >= 11.0 and h < 20.5:
 				sky = "clear"
-	# Passing sun showers on dry days: about one half-hour in nine, picked
-	# per day and slot so it's the same on a reload.
 	if sky in ["clear", "bright", "cloudy"] and h > 6.5 and h < 21.0:
 		var slot := int(h * 2.0)
-		if float(hash(Vector2i(empire.day, slot)) % 1000) / 1000.0 < 0.11:
+		if float(hash(Vector2i(day, slot)) % 1000) / 1000.0 < 0.11:
 			sky = "showers"
-	if atmosphere.weather != sky:
-		atmosphere.set_weather(sky, state != "play")
+	return sky
 
 
 ## The cheapest shop on Westbank: the one you can just afford.

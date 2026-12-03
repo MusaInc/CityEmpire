@@ -123,21 +123,13 @@ func _run() -> void:
 	var money0 := e.personal_cash + e.company_cash
 	check(game.buy_wholesale(w, order) == "", "paid for the pack")
 	var pal := game._pallet(w["id"])
-	check(pal.cases_used() == int(plan["count"]), "%d cases on the collection bay (%d)" % [int(plan["count"]), pal.cases_used()])
-	check(money0 - (e.personal_cash + e.company_cash) > 50.0, "money left the account")
-	# 4 — pick one case up by hand, then let the yard crew load the rest.
-	var pspot := spot_of("pallet", wsi)
-	await stand_at(pspot["world"])
-	check(game.spot.get("kind") == "pallet", "COLLECTION BAY prompt (%s)" % game.spot.get("kind"))
-	game.act()
-	check(e.carried.cases_used() == 1, "carrying one case")
 	var cargo: Stock = e.vehicles[0]["cargo"]
-	await stand_at(car.global_transform * Vector3(0.0, 0.0, car.spec["size"].z * 0.5 + 0.8))
-	check(game.spot.get("kind") == "car_boot", "BOOT prompt (%s)" % game.spot.get("kind"))
-	game.act()  # load the carried case
-	check(e.carried.is_empty() and cargo.cases_used() == 1, "case loaded into the boot")
-	game.act()  # yard crew loads the bay
-	check(pal.is_empty() and cargo.cases_used() == int(plan["count"]), "yard crew loaded the rest (boot %d, bay %d)" % [cargo.cases_used(), pal.cases_used()])
+	check(money0 - (e.personal_cash + e.company_cash) > 50.0, "money left the account")
+	# 4 — the car is parked at the bay, so the purchase loads straight into
+	# its boot (EmpireGame.buy_wholesale) and nothing waits on the bay.
+	check(pal.is_empty() and cargo.cases_used() == int(plan["count"]),
+		"the pack went into the boot (boot %d of %d, bay %d)" % [cargo.cases_used(), int(plan["count"]), pal.cases_used()])
+	check(game.last_wholesale_loaded == int(plan["count"]), "the purchase reported what it loaded (%d)" % game.last_wholesale_loaded)
 	var units_total := e.total_units()
 	# 5 — drive back (teleport), unload, carry in, shelve.
 	await stand_at(car.global_transform * Vector3(-car.spec["size"].x * 0.5 - 0.6, 0.0, -0.3))
@@ -286,7 +278,8 @@ func _run() -> void:
 	check(b2.history.size() >= 1, "day report written (profit %.2f)" % (float(b2.history[-1]["profit"]) if not b2.history.is_empty() else 0.0))
 	# 12 — city life: weather drives the sky, a rival store can be bought out.
 	game._sync_weather()
-	check(game.atmosphere.weather == String(CityLife.weather_def(e2.weather)["sky"]), "the sky follows today's weather (%s → %s)" % [e2.weather, game.atmosphere.weather])
+	var want_sky := EmpireGame.sky_for(e2.weather, e2.hour(), e2.day)
+	check(game.atmosphere.weather == want_sky, "the sky follows today's weather (%s at %s → %s, want %s)" % [e2.weather, e2.clock_text(), game.atmosphere.weather, want_sky])
 	check(not e2.rivals.is_empty(), "QuikSave has stores in the city (%d)" % e2.rivals.size())
 	var rv: Dictionary = e2.rivals[0]
 	var ru: Dictionary = game.unit_by_id[rv["unit"]]

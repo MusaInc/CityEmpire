@@ -30,7 +30,6 @@ var minutes_per_second := 1.0
 var customers: Array = []   # [{p (ShopPerson), shopper, state, wants, basket, wait, till, slot, t, mood}]
 var staff_people := {}      # employee id -> {p, role, t, state, till, target}
 var scanning := {}          # till -> {c, t, total, items}
-var player_till := -1       # the till the player is standing at (-1 none)
 var _rng := RandomNumberGenerator.new()
 var _goods_dirty := false
 var _refresh_t := 0.0
@@ -69,7 +68,6 @@ func _exit_tree() -> void:
 			if biz.has_role("cashier"):
 				empire.visit_offscreen(biz)
 		biz.pending_arrivals = 0
-		biz.player_at_till = false
 
 
 func _process(dt: float) -> void:
@@ -278,7 +276,7 @@ func _queue_step(c: Dictionary) -> void:
 	# A free till? (each till takes one customer at a time)
 	var qi := _queue_index(c)
 	if qi == 0:
-		for t in room.till_customer.size():
+		for t in _manned_tills():
 			if not _till_taken(t):
 				c["state"] = "at_till"
 				c["till"] = t
@@ -289,6 +287,32 @@ func _queue_step(c: Dictionary) -> void:
 	if p.path.is_empty() or p.path[p.path.size() - 1].distance_to(spot) > 0.2:
 		p.set_path(_route(p.position, spot))
 		p.face_goal = room.till_customer[0]
+
+
+## The tills worth queuing for, best first: ones with a cashier on them, then
+## the one the owner is standing behind. With nobody serving, everyone waits
+## at the first till (a customer at an empty second till would only give up
+## while you serve at the first).
+func _manned_tills() -> Array:
+	var out: Array = []
+	for k in staff_people:
+		var s: Dictionary = staff_people[k]
+		if s["role"] == "cashier" and int(s["till"]) >= 0 and not out.has(int(s["till"])):
+			out.append(int(s["till"]))
+	if hero_at != Vector3.INF:
+		# (The tills are 0.6–1.25 m apart: only the nearest one is yours.)
+		var best := -1
+		var best_d := 1.6
+		for t in room.till_staff.size():
+			var d := (room.till_staff[t] as Vector3).distance_to(Vector3(hero_at.x, 0.0, hero_at.z))
+			if d < best_d:
+				best_d = d
+				best = t
+		if best >= 0 and not out.has(best):
+			out.append(best)
+	if out.is_empty() and room.till_customer.size() > 0:
+		out.append(0)
+	return out
 
 
 func _till_taken(t: int) -> bool:

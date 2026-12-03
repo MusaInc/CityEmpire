@@ -10,6 +10,7 @@ var game: EmpireGame
 var fails := 0
 var checks := 0
 var _which := ""
+var _start_cash := 0.0   # (before any scenario runs: some top the account up)
 
 
 func _ready() -> void:
@@ -330,8 +331,13 @@ func scenario_vd() -> void:
 		c2.queue_free()
 	# Garage: a quote, then a full restoration.
 	game.drive_input.enabled = true
-	car.linear_velocity = Vector3.ZERO
-	await frames(10)
+	# (Righted on a camber it can still be rolling: the garage quite rightly
+	# says "Stop the car first", so hold the brake until it has.)
+	await until(func():
+		car.linear_velocity = Vector3.ZERO
+		car.angular_velocity = Vector3.ZERO
+		car.brake = 1.0
+		return absf(car.speed) < 0.5, 20.0)
 	game.empire.personal_cash += 50000.0
 	var q := game.repair_quote(vid)
 	print("    quote: ", q)
@@ -618,7 +624,7 @@ func scenario_st() -> void:
 func scenario_cr() -> void:
 	print("--- CR: careers and economy")
 	var e := game.empire
-	check(absf(e.personal_cash - 650.0) < 1.0, "new game starts with £650 (%s)" % EmpireData.money(e.personal_cash))
+	check(absf(_start_cash - 650.0) < 1.0, "new game starts with £650 (%s)" % EmpireData.money(_start_cash))
 	# Courier run: start, arrive, paid.
 	e.minute = 10.0 * 60.0
 	await until(func(): return game.gps.ready_net(), 30.0)
@@ -2534,6 +2540,7 @@ func scenario_xs() -> void:
 func _run() -> void:
 	await wait(1.0)
 	game.gps.wait_net()
+	_start_cash = game.empire.personal_cash
 	var t0 := Time.get_ticks_msec()
 	if want("A"):
 		await scenario_a()
@@ -3474,9 +3481,13 @@ func scenario_k() -> void:
 		await wait(0.6)
 		for it in game.traffic_bodies.city_cars():
 			var xf: Transform3D = it[1]
-			if tr.car_speed(int(it[0])) < 3.0:
+			# (Each world runs its own traffic: Westbank's cars are the
+			# mainland's, not the island's.)
+			var its_tr: Traffic = it[2]
+			if its_tr.car_speed(int(it[0])) < 3.0:
 				continue
 			if _clear_line(xf.origin + xf.basis.z * 14.0, xf.origin + xf.basis.z * 3.0):
+				tr = its_tr
 				hit_id = int(it[0])
 				start = xf.origin + xf.basis.z * 14.0
 				fwd = -xf.basis.z

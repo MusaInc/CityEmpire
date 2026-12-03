@@ -100,3 +100,30 @@ func test_busy_shop_floor(t) -> void:
 	t.check(b.shelf_units() < shelf0 + 200, "the shelves give up what was sold")
 	t.check(fl.customers.size() <= 1, "everyone gets served or leaves (%d still inside)" % fl.customers.size())
 	root.queue_free()
+
+
+## With two tills and nobody on the payroll, shoppers queue for the till the
+## owner is standing behind (they used to take the first free one and give
+## up there while you served at the other); with nobody serving, the first.
+func test_shoppers_queue_where_someone_serves(t) -> void:
+	var u := _shop_unit()
+	var e := Empire.new()
+	e.new_game(7)
+	e.personal_cash = 8000.0
+	var b := e.rent_premises(Premises.record(u))
+	b.fixtures["till"] = 2
+	var si := ShopInterior.new()
+	si.setup(u, b)
+	t.check(si.till_staff.size() == 2, "the counter has two tills (%d)" % si.till_staff.size())
+	var fl := ShopFloor.new()
+	fl.empire = e
+	fl.biz = b
+	fl.room = si
+	fl.hero_at = Vector3.INF
+	t.check(fl._manned_tills() == [0], "nobody serving: everyone waits at the first till (%s)" % [fl._manned_tills()])
+	fl.hero_at = si.till_staff[1]
+	t.check(fl._manned_tills() == [1], "owner behind the second till: shoppers go there (%s)" % [fl._manned_tills()])
+	fl.hero_at = si.till_staff[0]
+	t.check(fl._manned_tills() == [0], "owner behind the first till (%s)" % [fl._manned_tills()])
+	fl.free()
+	si.free()

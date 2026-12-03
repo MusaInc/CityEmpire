@@ -46,7 +46,6 @@ var trade := {}
 ## statistical model. pending_arrivals is how many the sim has sent.
 var live := false
 var pending_arrivals := 0
-var player_at_till := false
 var _arrival_acc := 0.0
 var chain_footfall := 0.0   # (Growth.refresh: a flagship of the same trade)
 
