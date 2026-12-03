@@ -154,12 +154,16 @@ func set_target(p: Player) -> void:
 
 ## A jolt (knockouts): decaying, low-frequency shake plus a FOV punch-in.
 func shake(amount: float) -> void:
+	if Settings.reduce_motion:
+		return
 	_shake = maxf(_shake, amount)
 	_fov_kick -= amount * 6.0
 
 
 ## A steady low tremor (a lift travelling): positional only, no FOV kick.
 func vibrate(amount: float) -> void:
+	if Settings.reduce_motion:
+		return
 	_shake = maxf(_shake, amount)
 
 

@@ -26,6 +26,7 @@ var quality: int = Quality.MEDIUM
 var fps_60 := true  # swinging needs it; Settings can drop to 30 for battery
 const VERSION := 6  # bump to migrate saved settings to new defaults
 var haptics := true
+var reduce_motion := false   # accessibility: no camera shake or FOV kicks, no speed streaks
 var show_perf := false
 var look_sensitivity := 1.0
 var driving_lens := 0.55
@@ -80,6 +81,7 @@ func _ready() -> void:
 		time_of_day = cfg.get_value("gfx", "time_of_day", time_of_day)
 		weather = cfg.get_value("gfx", "weather", weather)
 		haptics = cfg.get_value("input", "haptics", haptics)
+		reduce_motion = bool(cfg.get_value("access", "reduce_motion", reduce_motion))
 		look_sensitivity = cfg.get_value("input", "look_sensitivity", look_sensitivity)
 		touch_size = clampf(float(cfg.get_value("input", "touch_size", touch_size)), 0.85, 1.12)
 		touch_opacity = clampf(float(cfg.get_value("input", "touch_opacity", touch_opacity)), 0.45, 1.0)
@@ -156,6 +158,7 @@ func save() -> void:
 	cfg.set_value("gfx", "time_of_day", time_of_day)
 	cfg.set_value("gfx", "weather", weather)
 	cfg.set_value("input", "haptics", haptics)
+	cfg.set_value("access", "reduce_motion", reduce_motion)
 	cfg.set_value("input", "look_sensitivity", look_sensitivity)
 	cfg.set_value("input", "touch_size", touch_size)
 	cfg.set_value("input", "touch_opacity", touch_opacity)

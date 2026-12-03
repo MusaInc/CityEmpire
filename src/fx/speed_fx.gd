@@ -20,7 +20,7 @@ func _ready() -> void:
 
 
 func _process(dt: float) -> void:
-	if player == null or Settings.get("reduce_motion") == true:
+	if player == null or Settings.reduce_motion:
 		visible = false
 		return
 	var want := smoothstep(40.0, 70.0, player.speed)

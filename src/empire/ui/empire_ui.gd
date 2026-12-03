@@ -2955,10 +2955,14 @@ func _touch_settings_panel() -> void:
 	v.add_child(S.button("Back to Settings", _settings_panel, false, 190))
 
 
+## (Every settings row starts its controls at the same x.)
+const SETTINGS_LABEL_W := 190.0
+
+
 func _settings_panel() -> void:
 	var v := _open("Settings", 680, 620)
 	var q := S.hbox(10)
-	q.add_child(S.label("Graphics", 18, S.MUTED))
+	q.add_child(_fixed("Graphics", SETTINGS_LABEL_W, 18, S.MUTED))
 	for i in 3:
 		q.add_child(S.button(["Battery", "Balanced", "Best"][i], func():
 			Settings.quality = i
@@ -2967,7 +2971,7 @@ func _settings_panel() -> void:
 			_settings_panel(), Settings.quality == i))
 	v.add_child(q)
 	var lk_row := S.hbox(10)
-	lk_row.add_child(S.label("Visual look", 18, S.MUTED))
+	lk_row.add_child(_fixed("Visual look", SETTINGS_LABEL_W, 18, S.MUTED))
 	lk_row.add_child(Glass.segmented([["cinematic", "Cinematic"], ["clean", "Clean"]], "cinematic" if Settings.look == "cinematic" else "clean", func(k):
 		Settings.look = k
 		Settings.apply()
@@ -2975,7 +2979,7 @@ func _settings_panel() -> void:
 		_settings_panel()))
 	v.add_child(lk_row)
 	var lens_row := S.hbox(10)
-	lens_row.add_child(S.label("Driving lens", 18, S.MUTED))
+	lens_row.add_child(_fixed("Driving lens", SETTINGS_LABEL_W, 18, S.MUTED))
 	for choice in [["Off", 0.0], ["Subtle", 0.55], ["Stronger", 1.0]]:
 		var intensity := float(choice[1])
 		lens_row.add_child(S.button(choice[0], func():
@@ -2984,7 +2988,7 @@ func _settings_panel() -> void:
 			_settings_panel(), is_equal_approx(Settings.driving_lens, intensity)))
 	v.add_child(lens_row)
 	var ap := S.hbox(10)
-	ap.add_child(S.label("Phone appearance", 18, S.MUTED))
+	ap.add_child(_fixed("Phone appearance", SETTINGS_LABEL_W, 18, S.MUTED))
 	ap.add_child(Glass.segmented([["auto", "Automatic"], ["light", "Light"], ["dark", "Dark"]], Settings.appearance, func(k):
 		Settings.appearance = k
 		Glass.mode = k
@@ -2995,7 +2999,7 @@ func _settings_panel() -> void:
 			_settings_panel()))
 	v.add_child(ap)
 	var s := S.hbox(10)
-	s.add_child(S.label("Look sensitivity", 18, S.MUTED))
+	s.add_child(_fixed("Look sensitivity", SETTINGS_LABEL_W, 18, S.MUTED))
 	for k: float in [0.6, 1.0, 1.5]:
 		s.add_child(S.button("%.1f×" % k, func():
 			Settings.look_sensitivity = k
@@ -3004,15 +3008,25 @@ func _settings_panel() -> void:
 	s.add_child(S.button("Touch controls", _touch_settings_panel, false, 152))
 	v.add_child(s)
 	var hp := S.hbox(10)
-	hp.add_child(S.label("Vibration", 18, S.MUTED))
+	hp.add_child(_fixed("Vibration", SETTINGS_LABEL_W, 18, S.MUTED))
 	hp.add_child(S.button("On" if Settings.haptics else "Off", func():
 		Settings.haptics = not Settings.haptics
 		Settings.save()
 		_settings_panel()))
 	v.add_child(hp)
+	var rm := S.hbox(10)
+	rm.add_child(_fixed("Reduce motion", SETTINGS_LABEL_W, 18, S.MUTED))
+	rm.add_child(S.button("On" if Settings.reduce_motion else "Off", func():
+		Settings.reduce_motion = not Settings.reduce_motion
+		Settings.save()
+		if game and game.chase:
+			game.chase.reduce_motion = Settings.reduce_motion   # (the driving camera keeps its own copy)
+		_settings_panel()))
+	rm.add_child(S.label("no camera shake or speed streaks", 15, S.MUTED))
+	v.add_child(rm)
 	for pair in [["Music", "music_volume"], ["Sound", "sfx_volume"]]:
 		var vh := S.hbox(10)
-		vh.add_child(_fixed(pair[0], 150, 18, S.MUTED))
+		vh.add_child(_fixed(pair[0], SETTINGS_LABEL_W, 18, S.MUTED))
 		for lv: float in [0.0, 0.3, 0.6, 1.0]:
 			var key: String = pair[1]
 			vh.add_child(S.button(["Off", "Low", "Mid", "High"][[0.0, 0.3, 0.6, 1.0].find(lv)], func():
