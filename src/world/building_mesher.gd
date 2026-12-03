@@ -2367,6 +2367,13 @@ func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: C
 		hs.resize(pts.size())
 		for i in pts.size():
 			hs[i] = height.call(pts[i].x, pts[i].y)
+		# Smooth shading: each point's normal is the area-weighted mean of
+		# the triangles round it. (Flat per-triangle normals lit every facet
+		# of a sloping junction differently – a hard-edged dark patch with a
+		# crease across it.)
+		var kept := PackedInt32Array()
+		var vn := PackedVector3Array()
+		vn.resize(pts.size())
 		for k in range(0, tri.size(), 3):
 			var a := pts[tri[k]]
 			var b := pts[tri[k + 1]]
@@ -2379,11 +2386,25 @@ func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: C
 			var C := Vector3(c.x, hs[tri[k + 2]], c.y)
 			var n := (B - A).cross(C - A)
 			if n.y < 0.0:
+				n = -n
+			for j in 3:
+				vn[tri[k + j]] += n
+			kept.append(k)
+		for k in kept:
+			var ia := tri[k]
+			var ib := tri[k + 1]
+			var ic := tri[k + 2]
+			var A := Vector3(pts[ia].x, hs[ia], pts[ia].y)
+			var B := Vector3(pts[ib].x, hs[ib], pts[ib].y)
+			var C := Vector3(pts[ic].x, hs[ic], pts[ic].y)
+			if (B - A).cross(C - A).y < 0.0:
 				var t := B
 				B = C
 				C = t
-				n = -n
-			_ground_tri(A, B, C, n.normalized(), col)
+				var ti := ib
+				ib = ic
+				ic = ti
+			_ground_tri_n(A, B, C, _up_normal(vn[ia]), _up_normal(vn[ib]), _up_normal(vn[ic]), col)
 
 
 ## A building's flat roof. UVs run from the roof's centre and UV2.x packs its
@@ -2416,6 +2437,22 @@ func roof_top(x0: float, z0: float, x1: float, z1: float, y: float, col: Color, 
 	var s2 := Vector2(-(1.0 + hx + hz * 4096.0), seed + (METAL_ROOF if style == 3.0 else 0.0))
 	uv2s.append_array([s2, s2, s2, s2])
 	indices.append_array([i, i + 1, i + 2, i, i + 2, i + 3])
+
+
+static func _up_normal(n: Vector3) -> Vector3:
+	return n.normalized() if n.length_squared() > 1e-10 else Vector3.UP
+
+
+## _ground_tri with a normal per corner (smooth-shaded ground).
+func _ground_tri_n(a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3, col: Color) -> void:
+	var i := verts.size()
+	verts.append_array([a, c, b])
+	normals.append_array([na, nc, nb])
+	var cc := Color(col.r, col.g, col.b, KIND_ROOF / 8.0)
+	colors.append_array([cc, cc, cc])
+	uvs.append_array([Vector2(a.x, a.z), Vector2(c.x, c.z), Vector2(b.x, b.z)])
+	uv2s.append_array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
+	indices.append_array([i, i + 1, i + 2])
 
 
 ## Upward-facing triangle with world-XZ UVs (ground shader), KIND_ROOF.

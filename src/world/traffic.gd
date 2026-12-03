@@ -680,14 +680,18 @@ func _connector(A: Vector3, dA: Vector3, B: Vector3, dB: Vector3, from: int, to:
 		if bi >= 0 and layout.blocks[bi]["kind"] in ["block", "plaza", "green", "park"]:
 			return -1
 	# Heights: ease between the two ends (a connector up on the bridge deck
-	# stays on the deck instead of dropping to the terrain under it).
-	var on_level := absf(A.y - layout.terrain.road_y(A.x, A.z)) > 1.0 or absf(B.y - layout.terrain.road_y(B.x, B.z)) > 1.0
+	# stays on the deck instead of dropping to the terrain under it). The
+	# island ramp lands on its roundabout only ~0.3–1 m above the ground
+	# beside it, so anything off the terrain by more than a kerb counts;
+	# and a connector never dips below the street it crosses.
+	var on_level := absf(A.y - layout.terrain.road_y(A.x, A.z)) > 0.3 or absf(B.y - layout.terrain.road_y(B.x, B.z)) > 0.3
 	var hf := Callable()
 	if on_level:
 		var a2 := Vector2(A.x, A.z)
 		var span := maxf(a2.distance_to(Vector2(B.x, B.z)), 0.01)
+		var terrain := layout.terrain
 		hf = func(x: float, z: float) -> float:
-			return lerpf(A.y, B.y, clampf(a2.distance_to(Vector2(x, z)) / span, 0.0, 1.0)) - 0.02
+			return maxf(lerpf(A.y, B.y, clampf(a2.distance_to(Vector2(x, z)) / span, 0.0, 1.0)) - 0.02, terrain.road_y(x, z))
 	var id := _add_lane(line, false, minf(l_v[from], l_v[to]) * 0.8, -1, [], hf)
 	l_next[id] = to
 	l_snext[id] = s_to

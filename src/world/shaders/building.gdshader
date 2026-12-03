@@ -1287,7 +1287,9 @@ void fragment() {
 			+ (hash12(floor(p * 23.0) + 5.0) - 0.5) * 0.7 * (1.0 - smoothstep(0.01, 0.05, fpx));
 		float drift = vnoise_b(p * 0.03 + 31.0) * 0.6 + vnoise_b(p * 0.12) * 0.4;
 		agg *= pbr_on ? 0.0 : 1.0;
-		albedo = vec3(0.092, 0.089, 0.084) * (0.82 + 0.36 * drift) * (1.0 + 0.32 * agg);
+		// (The streets' own asphalt tone, ground.gdshader: a lighter deck read
+		// as a pale slab where the approach meets Westbank's junction.)
+		albedo = vec3(0.080, 0.078, 0.075) * (0.82 + 0.36 * drift) * (1.0 + 0.32 * agg);
 		rough = 0.86 - 0.08 * agg;
 		if (pbr_on) {
 			float kd = pbr_fade(camera_distance);
@@ -1304,7 +1306,9 @@ void fragment() {
 			float dash = clamp((0.07 - abs(across - 3.8)) / aa + 0.5, 0.0, 1.0);
 			float dash_end = abs(mod(uv.x + 4.5, 9.0) - 4.5) - 1.5;
 			dash *= clamp(0.5 - dash_end / max(fwidth(uv.x), 0.01), 0.0, 1.0);
-			float coverage = min(1.0, 0.15 / aa) * smoothstep(UV2.y + 12.0, UV2.y + 20.0, uv.x);
+			// (Lanes start just past the junction box the approach lands in –
+			// they used to begin 12–20 m up the deck, leaving a blank slab.)
+			float coverage = min(1.0, 0.15 / aa) * smoothstep(UV2.y + 7.0, UV2.y + 9.0, uv.x);
 			albedo = mix(albedo, vec3(0.70, 0.55, 0.22), centre * coverage);
 			albedo = mix(albedo, vec3(0.75, 0.75, 0.70), max(edge, dash) * coverage);
 			if (wetness > 0.08) {
