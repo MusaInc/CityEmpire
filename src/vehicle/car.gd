@@ -386,11 +386,11 @@ func _reset_parts() -> void:
 			parts[p] = 1.0
 
 
-## A repair pickup: good as new (panels back on, dents out, tyres fixed).
-func repair_full() -> void:
+## Good as new: panels back on, dents out, tyres fixed.
+func repair_full(refill_nitro := true) -> void:
 	var keep_nitro := nitro_amount
 	reset_damage()
-	nitro_amount = maxf(keep_nitro, 0.5)
+	nitro_amount = maxf(keep_nitro, 0.5) if refill_nitro else keep_nitro
 	repaired.emit()
 
 

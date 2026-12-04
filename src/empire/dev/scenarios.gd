@@ -3261,7 +3261,7 @@ func _page_scroll() -> ScrollContainer:
 	if ph == null:
 		return null
 	for sc in ph._scrolls(ph._page):
-		if sc is TouchScroll:
+		if sc is TouchScroll and sc.vertical_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED:
 			return sc
 	return null
 

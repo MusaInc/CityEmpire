@@ -24,6 +24,7 @@ const SHAFT_W := 2.5
 const SHAFT_D := Apartments.SHAFT_D
 const HALL_D := Apartments.HALL_D
 const HALL_H := 2.85
+const CABIN_RENDER_LAYER := 1 << 18
 const CAB_W := 2.24
 const CAB_D := 1.96
 const CAB_H := 2.55
@@ -225,6 +226,23 @@ func is_inside_lobby(world_pos: Vector3) -> bool:
 	if absf(lp.x) < Apartments.HALL_HW + 0.1 and lp.z > -0.1 and lp.z < HALL_D + 0.1 and absf(lp.y - (top_y + 0.95)) < 1.8:
 		return true
 	return is_inside_cabin(world_pos)
+
+
+## The sealed cabin is isolated from geometry crossing its shaft.
+func cabin_sealed() -> bool:
+	return state in ["moving", "trip", "sealed", "arriving"] or (
+		_player_riding and maxf(_g_door_open, _top_door_open) <= 0.001
+	)
+
+
+func clamp_cabin_camera(world_pos: Vector3) -> Vector3:
+	const MARGIN := 0.14  # clears the near-plane corners as the camera orbits
+	var p := _cabin.to_local(world_pos)
+	var zc := -SHAFT_D * 0.5
+	p.x = clampf(p.x, -CAB_W * 0.5 + 0.08 + MARGIN, CAB_W * 0.5 - 0.08 - MARGIN)
+	p.y = clampf(p.y, 0.025 + MARGIN, CAB_H - 0.074 - MARGIN)
+	p.z = clampf(p.z, zc - CAB_D * 0.5 + 0.10 + MARGIN, zc + CAB_D * 0.5 - 0.06 - MARGIN)
+	return _cabin.to_global(p)
 
 
 func is_riding() -> bool:
@@ -1570,6 +1588,8 @@ func _build_cabin(c_wood: Color, c_floor: Color, c_metal: Color, c_trim: Color) 
 	_add_col_box(cbody, Vector3(CAB_W, CAB_H, 0.1), Vector3(0.0, CAB_H * 0.5, z0 + 0.04))
 	_cab_door_col_f = _add_col_box(cbody, Vector3(CAB_W, CAB_H, 0.1), Vector3(0.0, CAB_H * 0.5, z1 - 0.04))
 	_cabin.add_child(cbody)
+	for mesh: GeometryInstance3D in _cabin.find_children("*", "GeometryInstance3D", true, false):
+		mesh.layers |= CABIN_RENDER_LAYER
 
 
 # ---------------------------------------------------------------- helpers

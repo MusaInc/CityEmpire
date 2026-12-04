@@ -369,7 +369,8 @@ static func _everyday_move(
 
 	# Lower initial acceleration makes the first step
 	# feel weighted without adding an input delay.
-	var acceleration := lerpf(9.0, 14.2, running)
+	var first_step := smoothstep(0.0, 0.65, speed)
+	var acceleration := lerpf(6.5 + 2.5 * first_step, 14.2, running)
 
 	if indoors:
 		acceleration *= 1.08

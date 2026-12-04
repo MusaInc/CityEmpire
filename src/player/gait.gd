@@ -29,7 +29,9 @@ const BALL := 0.13
 const HEEL := 0.066
 const SETTLE_DIST := 0.15
 const SETTLE_TIME := 0.3
-const START_SPEED := 0.35   # m/s: below this (both feet down) the body stands
+const START_SPEED := 0.35
+const WALK_START := 0.18   # resolve small analogue inputs as steps
+const WALK_STOP := 0.10
 const STAND_W := 0.082      # standing feet: half the stance width (m)
 
 
@@ -335,16 +337,18 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 
 	# --- start / stop ----------------------------------------------------
 	var braking_plant := false
+	var start_speed := WALK_START if everyday else START_SPEED
+	var stop_speed := WALK_STOP if everyday else START_SPEED * 0.6
 	if not moving:
-		if speed > START_SPEED:
+		if speed > start_speed:
 			_start(ground)
 		else:
 			_stand(dt, facing, right, centre, ground, hips)
 			return
-	elif speed < START_SPEED * 0.6:
+	elif speed < stop_speed:
 		# When decelerating smoothly from a walk/run (not a wall collision), let any
 		# in-flight swing foot finish a grounded braking plant step before standing settle.
-		if swinging and _jolt <= 0.0 and _peak_speed > 0.9 and _stop_grace < 0.26:
+		if swinging and _jolt <= 0.0 and _peak_speed > (0.50 if everyday else 0.9) and _stop_grace < 0.26:
 			braking_plant = true
 			_stop_grace += dt
 			for sd in ["l", "r"]:
@@ -365,6 +369,7 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 	var heel_k := clampf(1.0 - heel_pitch * 1.4, 0.25, 1.0)
 	if everyday:
 		steps = lerpf(1.64, 2.22, smoothstep(0.25, 2.0, speed)) + 1.88 * smoothstep(1.9, 6.4, speed)
+		steps -= 0.36 * (1.0 - smoothstep(WALK_START, 0.52, speed))
 		steps += 0.63 * turn * smoothstep(0.35, 1.1, speed)
 		if jules:
 			steps += lerpf(0.05, 0.12, run) * smoothstep(2.2, 4.0, speed) * (1.0 - turn)
@@ -477,7 +482,7 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				f.rush = minf(f.rush, 0.06)
 			f.last_u = u
 			var left := 0.06 if f.due else (1.0 - u) / freq
-			if _jolt > 0.0 or (not braking_plant and speed < (START_SPEED if everyday else 1.5)):
+			if _jolt > 0.0 or (not braking_plant and speed < (start_speed if everyday else 1.5)):
 				f.rush = minf(f.rush, 0.07 + 0.06 * minf(speed, 1.5))  # stopped dead mid-stride: come down now
 			if f.rush < INF:
 				f.rush -= dt
@@ -539,6 +544,11 @@ func _update(dt: float, vel: Vector3, facing: Vector3, centre: Vector3, hips: Di
 				land_n = tn.normalized() if tn.length_squared() > 1e-6 else Vector3.UP
 			var sharp := _accel_h.length() > 2.5 or braking_plant
 			if f.w < 0.85 or not f.target_valid:
+				if everyday and f.target_valid and maxf(absf(land.y - f.from_floor), absf(f.target.y - f.from_floor)) > 0.07:
+					# Adjacent stair treads can trade places under the
+					# predicted landing point. Carry the swing through
+					# that change without a one-frame height correction.
+					land.y = lerpf(f.target.y, land.y, 1.0 - exp(-18.0 * dt))
 				f.target_valid = true
 				f.target_heading = landing_facing
 				f.target_n = land_n
@@ -685,9 +695,11 @@ func _start(ground: Callable) -> void:
 	moving = true
 	var l: Foot = feet["l"]
 	var r: Foot = feet["r"]
+	if everyday and speed <= 0.3:
+		dir = _prev_vh.normalized()
 	var first := "l" if (l.pos - r.pos).dot(dir) < 0.0 else "r"
 	_style(speed)
-	var d := maxf(lerpf(0.62, 0.38, run), 0.55)
+	var d := maxf(lerpf(0.62, 0.43 if everyday else 0.38, run), 0.55)
 	duty = d
 	phase = fposmod(d - 0.001 - (0.0 if first == "l" else 0.5), 1.0)
 	for f: Foot in [l, r]:

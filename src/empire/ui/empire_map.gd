@@ -74,7 +74,7 @@ func _ready() -> void:
 	# Filter pills under the search bar (top left).
 	_chips = HBoxContainer.new()
 	_chips.add_theme_constant_override("separation", 8)
-	var csc := ScrollContainer.new()
+	var csc := TouchScroll.new()
 	csc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	csc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	csc.position = Vector2(16, chips_top)

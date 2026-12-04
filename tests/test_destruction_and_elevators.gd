@@ -138,3 +138,108 @@ func test_elevators_across_building_styles_and_garage(t) -> void:
 
 	host.queue_free()
 	await get_tree().process_frame
+
+
+func test_garage_repairs_the_owned_collection(t) -> void:
+	var game := EmpireGame.new()
+	game.empire = Empire.new()
+	game.empire.vehicles.clear()
+	var live := {"id": "owned", "model": "kestrel", "condition": 0.3}
+	var away := {"id": "hire", "model": "kestrel", "condition": 0.4,
+		"hire": true, "damage": {"engine": 0.3}, "dent_state": {"hits": [1]}}
+	var borrowed := {"id": "loan", "model": "kestrel", "condition": 0.5, "test": true}
+	game.empire.vehicles.append_array([live, away, borrowed])
+	var car := Car.new()
+	car.setup(CarCatalog.spec("kestrel"))
+	add_child(car)
+	var visual := CarVisual.new()
+	car.add_child(visual)
+	car.visual = visual
+	visual.setup(car)
+	car.engine = 0.25
+	car.glass["front"] = 1.0
+	car.parts["door_l"] = 0.0
+	visual.apply_visual_state({"dents": [[0.0, 0.75, -1.8, 0.0, 0.0, 1.0, 0.25, 1.3]], "lost": ["door_l"]})
+	car.nitro_amount = 0.2
+	t.check(visual._deformed, "the damaged car starts with deformed bodywork")
+	game.cars["owned"] = car
+	var garage := VehicleGarage.new()
+	garage.game = game
+	t.check(garage._repair_collection().size() == 1, "only the live owned car gets a parking bay")
+	t.check(car.engine == 1.0 and car.glass["front"] == 0.0 and car.parts["door_l"] == 1.0,
+		"garage repairs engine, smashed glass and detached parts")
+	t.check(live["condition"] == 1.0 and live["damage"]["engine"] == 1.0
+		and live["dent_state"]["dents"].is_empty() and live["dent_state"]["lost"].is_empty()
+		and not visual._deformed, "garage clears dents and updates the save record")
+	t.near(car.nitro_amount, 0.2, 0.001, "repairs preserve the car's nitro charge")
+	t.check(away["condition"] == 1.0 and not away.has("damage") and not away.has("dent_state") and away["hire"],
+		"a car out on hire is repaired in its save record")
+	t.check(borrowed["condition"] == 0.5, "test cars are outside the collection")
+	garage.free()
+	game.free()
+	car.queue_free()
+	await get_tree().process_frame
+
+
+func test_sealed_elevator_keeps_the_camera_and_rendered_geometry_inside(t) -> void:
+	var el := ApartmentElevator.build_garage_stop(1, VehicleGarage.BAY_LEVEL, "apartment")
+	add_child(el)
+	el.rotation.y = 1.2
+	el.position = Vector3(8, 12, 14)
+	var player := Player.new()
+	add_child(player)
+	player.set_physics_process(false)
+	var camera := SwingCamera.new()
+	add_child(camera)
+	camera.set_process(false)
+	camera.set_target(player)
+	camera.elevator = el
+	var world_mask := camera.cam.cull_mask
+	el.arrive_sealed(false, VehicleGarage.BAY_LEVEL)
+	player.respawn(el.safe_cabin_world())
+	camera.snap()
+	for y in [12.0, 9.0, 6.0]:
+		el.position.y = y
+		player.global_position = el.safe_cabin_world()
+		player.s.position = player.global_position
+		camera._process(1.0 / 60.0)
+		t.check(el.clamp_cabin_camera(camera.global_position).is_equal_approx(camera.global_position),
+			"the lens stays in the car as it travels")
+		t.check(camera.cam.cull_mask == (ApartmentElevator.CABIN_RENDER_LAYER | CharacterRig.HERO_LIGHT_LAYER),
+			"tower slabs and floors are outside the sealed camera's visible layers")
+	for mesh: GeometryInstance3D in el._cabin.find_children("*", "GeometryInstance3D", true, false):
+		t.check(mesh.layers & ApartmentElevator.CABIN_RENDER_LAYER != 0, "%s is visible inside the sealed cabin" % mesh.name)
+	el._g_door_open = 0.5
+	el.state = "opening"
+	camera._process(1.0 / 60.0)
+	t.check(camera.cam.cull_mask == world_mask, "the arrival lobby is visible as soon as the doors open")
+	camera.queue_free()
+	player.queue_free()
+	el.queue_free()
+	await get_tree().process_frame
+
+
+func test_apartment_floor_finish_leaves_the_lift_core_open(t) -> void:
+	var room := HomeInteriors.new()
+	room.W = 9.0
+	room.D = 12.0
+	room._core = Rect2(3.0, 8.0, 3.5, 4.3)
+	var arr := room._floor_mesh().surface_get_arrays(0)
+	var vertices: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var uvs: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+	var cut := Rect2(0, 0, room.W, room.D).intersection(room._core.grow(-0.10))
+	var area := 0.0
+	for i in range(0, vertices.size(), 3):
+		var a := vertices[i]
+		var b := vertices[i + 1]
+		var c := vertices[i + 2]
+		var cross := (b - a).cross(c - a)
+		area += cross.length() * 0.5
+		t.check(cross.y < 0.0, "floor triangles face the room")
+		var point := (a + b + c) / 3.0
+		t.check(not cut.has_point(Vector2(point.x, -point.z)), "the floor finish stays outside the lift core")
+	for i in vertices.size():
+		var vertex := vertices[i]
+		t.check(uvs[i].is_equal_approx(Vector2(vertex.x / room.W, 1.0 + vertex.z / room.D)),
+			"the finish uses the same UV grid on every side of the hall")
+	t.near(area, room.W * room.D - cut.get_area(), 0.001, "the finish covers the rest of the apartment floor")

@@ -270,7 +270,7 @@ class Gallery extends Panel:
 	# Horizontal swipes (touch or mouse); a mostly vertical drag is left to
 	# the page's scroller.
 	func _input(e: InputEvent) -> void:
-		if not is_visible_in_tree() or _pages.size() < 2:
+		if not is_visible_in_tree() or _pages.size() < 2 or e.device == InputEvent.DEVICE_ID_EMULATION:
 			return
 		var pos := Vector2.INF
 		var pressed := false
@@ -303,6 +303,9 @@ class Gallery extends Panel:
 				_finger = -1
 		elif moved != Vector2.ZERO and _press != Vector2.INF:
 			_press += moved
+			if not _drag and absf(_press.y) > 14.0 and absf(_press.y) >= absf(_press.x):
+				_press = Vector2.INF
+				return
 			if not _drag and absf(_press.x) > 14.0 and absf(_press.x) > absf(_press.y) * 1.4:
 				_drag = true
 				if _tw and _tw.is_valid():
@@ -323,7 +326,6 @@ class Gallery extends Panel:
 					step = -1
 				EmpireStyle.tap_block_until = Time.get_ticks_msec() + 180
 				go(index + step)
-				get_viewport().set_input_as_handled()
 			_press = Vector2.INF
 			_drag = false
 

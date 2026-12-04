@@ -115,7 +115,10 @@ var _handoff_fov := 70.0
 ## never cranes into the ceiling, and treats partitions and big furniture
 ## (HUMAN_LAYER, ignored outdoors) as walls.
 var indoor_ceiling := INF
-var in_elevator := false   # calm close-quarters cabin framing (no craning/side-offset/snap)
+var elevator: ApartmentElevator
+var _prev_elevator: ApartmentElevator
+var _prev_cabin_y := 0.0
+var _world_cull_mask: int
 var _indoor := 0.0         # 0 outdoors → 1 indoors (eased)
 var _elev := 0.0           # 0 outside cabin → 1 inside cabin (eased)
 var _ease_yaw := NAN       # smooth orientation target (set by ease_face)
@@ -127,6 +130,7 @@ func _ready() -> void:
 	cam.name = "Camera"
 	cam.fov = base_fov
 	cam.near = 0.15
+	_world_cull_mask = cam.cull_mask
 	cam.far = 6500.0  # the mountains round the bay are 2-5 km out (reversed-Z: no precision cost)
 	add_child(cam)
 	cam.make_current()
@@ -229,6 +233,21 @@ func _process(dt: float) -> void:
 	if target == null:
 		return
 	dt = minf(dt, 0.1)
+	var in_elevator := is_instance_valid(elevator) and not cine.is_valid()
+	var sealed := in_elevator and elevator.cabin_sealed()
+	cam.cull_mask = (ApartmentElevator.CABIN_RENDER_LAYER | CharacterRig.HERO_LIGHT_LAYER) if sealed else _world_cull_mask
+	cam.near = 0.06 if sealed else 0.15
+	if in_elevator:
+		var cabin_y := elevator.cabin_xf().origin.y
+		if elevator == _prev_elevator and not _snapped:
+			# Track the cabin's travel outside the normal camera damping.
+			var dy := cabin_y - _prev_cabin_y
+			_focus.y += dy
+			_pos.y += dy
+			_last_subject.y += dy
+			global_position.y += dy
+		_prev_cabin_y = cabin_y
+	_prev_elevator = elevator if in_elevator else null
 	if cine.is_valid():
 		var c: Array = cine.call(dt)
 		global_transform = c[0]
@@ -464,6 +483,8 @@ func _process(dt: float) -> void:
 			_point.position = candidate
 			if get_world_3d().direct_space_state.intersect_point(_point).is_empty() and _ray_clear(global_position, candidate).distance_to(candidate) < 0.05:
 				placed = candidate
+	if sealed:
+		placed = elevator.clamp_cabin_camera(placed)
 	_last_subject = target.global_position
 	global_position = placed
 	var aim := shaken + Vector3.DOWN * 0.4 * _crane * (1.0 - 0.6 * _indoor)
@@ -517,6 +538,8 @@ func _process(dt: float) -> void:
 		var k := smoothstep(0.0, 0.42, _handoff)
 		var blended := global_transform.interpolate_with(_handoff_from, k)
 		blended.origin = _ray_clear(target.global_position + Vector3.UP * 0.33, blended.origin)
+		if sealed:
+			blended.origin = elevator.clamp_cabin_camera(blended.origin)
 		global_transform = blended
 		cam.fov = lerpf(cam.fov, _handoff_fov, k)
 		_handoff = maxf(0.0, _handoff - dt)

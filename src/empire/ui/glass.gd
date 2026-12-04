@@ -581,8 +581,7 @@ static func pill(label: String, on: bool, cb: Callable, col = null) -> Button:
 
 ## A row of filter pills that scrolls sideways when it doesn't fit.
 static func pills(items: Array, current: String, cb: Callable) -> ScrollContainer:
-	var sc := ScrollContainer.new()
-	sc.scroll_deadzone = 12
+	var sc := TouchScroll.new()
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	sc.custom_minimum_size.y = 48

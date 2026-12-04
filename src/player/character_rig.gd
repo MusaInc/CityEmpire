@@ -2047,16 +2047,19 @@ func _update_animated(dt: float) -> void:
 		pass  # drifting back off a wall-run kick: keep facing on, no about-turn
 	elif player.everyday and grounded:
 		var intent := player.controls.move
-		var has_intent := intent.length_squared() > 0.0144
+		var has_intent := intent.length_squared() > 0.0064
 		_gait.turn_intent = 0.0
-		if hs > 0.48 or has_intent:
-			var wish := vh.normalized() if hs > 0.85 or not has_intent else intent.normalized()
-			if has_intent and hs > 0.85:
-				# Anticipate the upcoming path without swinging the body to
-				# face backwards while it is still unloading the old stride.
-				var preview := wish.signed_angle_to(intent.normalized(), Vector3.UP)
-				_gait.turn_intent = smoothstep(0.40, 1.65, absf(preview))
-				wish = wish.rotated(Vector3.UP, clampf(preview, -0.65, 0.65) * 0.40)
+		if hs > Gait.WALK_STOP or has_intent:
+			var wish := intent.normalized() if has_intent else vh.normalized()
+			if has_intent and hs > Gait.WALK_STOP:
+				var travel := vh.normalized()
+				var preview := travel.signed_angle_to(wish, Vector3.UP)
+				var moving := smoothstep(Gait.WALK_STOP, 0.85, hs)
+				_gait.turn_intent = moving * smoothstep(0.40, 1.65, absf(preview))
+				# Blend into the actual travel heading as momentum builds.
+				# The chest can lead the turn a little while the feet unload.
+				var lead := lerpf(preview, clampf(preview, -0.68, 0.68) * 0.48, moving)
+				wish = travel.rotated(Vector3.UP, lead)
 			_facing = _gait.steer(_facing, wish, dt, hs)
 		else:
 			_gait.turn_request = 0.0
@@ -2466,7 +2469,8 @@ func _pose_ground(q: Dictionary, dt: float, travel: Vector3, la: Vector3) -> flo
 	var sw_l := 0.0 if fl.planted else sin(PI * fl.w)
 	var sw_r := 0.0 if fr.planted else sin(PI * fr.w)
 	var ps := g.step_phase()
-	var brake := clampf(la.z * 0.042, 0.0, 0.55) * clampf(hs / 2.6, 0.0, 1.0)
+	var brake_speed := maxf(hs, g._peak_speed * 0.55) if player.everyday else hs
+	var brake := clampf(la.z * 0.042, 0.0, 0.55) * clampf(brake_speed / 2.6, 0.0, 1.0)
 	var push := clampf(-la.z * 0.032, 0.0, 0.38) * (1.0 - spr * 0.65)  # pulling away: weighted forward drive
 	var pitch := asin(clampf(global_basis.y.normalized().dot(_facing), -0.6, 0.6))
 	# Ground slope along travel direction: lean naturally into uphill climbs/stairs, slightly back downhill.
@@ -3042,7 +3046,8 @@ func _plant_gait(dt: float) -> void:
 				# pelvis into a lunge; only a real change of level (kerbs,
 				# stairs, slopes) may pull the hips down further.
 				var other: Gait.Foot = g.feet["r" if sd == "l" else "l"]
-				var level := absf(f.pos.y - (other.pos.y if other.planted else other.target.y)) < 0.05
+				var other_y := other.pos.y if other.planted else (other.target.y if other.target_valid else other.cur.y)
+				var level := absf(f.pos.y - other_y) < 0.05
 				if not level and over > 0.0:
 					level_only = false
 			drop = maxf(drop, over)

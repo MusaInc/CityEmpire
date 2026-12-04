@@ -115,15 +115,24 @@ func lift_door_world() -> Vector3:
 	return to_global(Vector3(0.0, 0.0, 0.6))
 
 
-func _cars() -> Array:
-	var out: Array = []
-	for v in game.empire.vehicles:
+func _repair_collection() -> Array:
+	var parked: Array = []
+	for v: Dictionary in game.empire.vehicles:
 		if SkyportPlay.vclass(String(v["model"])) != "car" or v.get("test", false) or v.get("stolen", false):
 			continue
-		var c: Car = game.cars.get(String(v["id"]))
-		if c and is_instance_valid(c) and String(v["id"]) != game.driving:
-			out.append([v, c])
-	return out
+		var id := String(v["id"])
+		var c: Car = game.cars.get(id)
+		v["condition"] = 1.0
+		if is_instance_valid(c):
+			c.repair_full(false)
+			game._store_damage(v, c)
+			if id != game.driving:
+				parked.append([v, c])
+		else:
+			# Cars assigned to hire or deliveries have no live body.
+			v.erase("damage")
+			v.erase("dent_state")
+	return parked
 
 
 func _home_tier(hid: String) -> int:
@@ -138,7 +147,7 @@ func _home_tier(hid: String) -> int:
 func enter(home_id: String, teleport := true, commercial_lift: ApartmentElevator = null) -> void:
 	from_home = home_id
 	from_lift = commercial_lift
-	var cars := _cars()
+	var cars := _repair_collection()
 	var need := maxi(MIN_BAYS, ((cars.size() + 2 + 1) / 2) * 2)
 	if need != bays:
 		_build(need)
@@ -189,7 +198,7 @@ func enter(home_id: String, teleport := true, commercial_lift: ApartmentElevator
 	if teleport:
 		lift.arrive_sealed(false, BAY_LEVEL)
 		game._teleport_local(lift.cabin_xf(), Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 0.95, -ApartmentElevator.SHAFT_D * 0.5)))
-	game.ui.toast("Vehicle Collection · %d car%s · drive up the ramp to leave" % [cars.size(), "" if cars.size() == 1 else "s"], "info")
+	game.ui.toast("Vehicle Collection · %d car%s repaired · drive up the ramp to leave" % [cars.size(), "" if cars.size() == 1 else "s"], "info")
 
 
 func _release_stream() -> void:

@@ -129,7 +129,7 @@ static func empire(ph: Phone, body: VBoxContainer) -> void:
 			lh.add_child(G.pill(String(id).capitalize(), Company.logo(e) == id, func():
 				Company.set_logo(e, id)
 				ph.refresh()))
-		var sc := ScrollContainer.new()
+		var sc := TouchScroll.new()
 		sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		sc.custom_minimum_size.y = 48
 		sc.add_child(lh)

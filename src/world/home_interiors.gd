@@ -248,8 +248,6 @@ func _build(mat: Material) -> Node3D:
 		o.light_color = L[1]
 		InteriorKit.tune_light(o, float(L[2]) * 2.05, L[3])
 		root.add_child(o)
-	var floor_mesh := PlaneMesh.new()
-	floor_mesh.size = Vector2(W, D)
 	var floor_mat := ShaderMaterial.new()
 	floor_mat.shader = load("res://src/world/shaders/home_floor.gdshader")
 	floor_mat.set_shader_parameter("timber", pal[1])
@@ -258,9 +256,10 @@ func _build(mat: Material) -> Node3D:
 	floor_mat.set_shader_parameter("surface_detail", InteriorKit.finish_texture(
 		["oak", "concrete", "ceramic", "oak", "terrazzo"][int(pal[3])]))
 	var floor_node := MeshInstance3D.new()
-	floor_node.mesh = floor_mesh
+	floor_node.name = "FloorFinish"
+	floor_node.mesh = _floor_mesh()
 	floor_node.material_override = floor_mat
-	floor_node.transform = xf * Transform3D(Basis(f[1], Vector3.UP, f[2]), P(W * 0.5, D * 0.5, 0.01))
+	floor_node.transform = xf * Transform3D(Basis(f[1], Vector3.UP, f[2]), P(0.0, 0.0, 0.012))
 	floor_node.visibility_range_end = 420.0
 	floor_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(floor_node)
@@ -272,6 +271,36 @@ func _build(mat: Material) -> Node3D:
 		list.append({"kind": sp[0], "pos": xf * P(sp[1], sp[2], sp[3])})
 	spots[String(h["id"])] = list
 	return root
+
+
+func _floor_mesh() -> ArrayMesh:
+	var patches: Array[Rect2] = [Rect2(0.0, 0.0, W, D)]
+	if _core.has_area():
+		# The hall has its own floor. Let both finishes meet beneath its
+		# doorframe and walls, with an open shaft behind the landing.
+		var cut := patches[0].intersection(_core.grow(-0.10))
+		if cut.has_area():
+			patches = [
+				Rect2(0.0, 0.0, W, cut.position.y),
+				Rect2(0.0, cut.position.y, cut.position.x, D - cut.position.y),
+				Rect2(cut.end.x, cut.position.y, W - cut.end.x, D - cut.position.y),
+			]
+	var mesh := SurfaceTool.new()
+	mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for patch in patches:
+		if not patch.has_area():
+			continue
+		var nw := patch.position
+		var ne := Vector2(patch.end.x, nw.y)
+		var se := patch.end
+		var sw := Vector2(nw.x, se.y)
+		for p: Vector2 in [nw, se, ne, nw, sw, se]:
+			# Keep plank and tile UVs continuous across the doorway cut.
+			mesh.set_uv(Vector2(p.x / W, 1.0 - p.y / D))
+			mesh.set_normal(Vector3.UP)
+			mesh.add_vertex(Vector3(p.x, 0.0, -p.y))
+	mesh.generate_tangents()
+	return mesh.commit()
 
 
 ## The layers beside the batched shell: glow, glass, feature walls, pools
@@ -607,12 +636,10 @@ func _front_glaze(tier: int) -> void:
 	var cx := (x0 + x1) * 0.5
 	var gap0 := cx - 1.32
 	var gap1 := cx + 1.32
-	if h.has("core"):
-		gap0 = cx   # (the lift is inside now: the front is glass end to end)
-		gap1 = cx
+	var runs := [Vector2(x0, x1)] if h.has("core") else [Vector2(x0, gap0), Vector2(gap1, x1)]
 	var z := 0.16
 	var t := 0.06 if tier < 3 else 0.045
-	for run: Vector2 in [Vector2(x0, gap0), Vector2(gap1, x1)]:
+	for run: Vector2 in runs:
 		if run.y - run.x < 0.1:
 			continue
 		pane(run.x, run.y, z - 0.01, z + 0.01, y0, y1)
@@ -625,7 +652,8 @@ func _front_glaze(tier: int) -> void:
 			box(x - t * 0.5, x + t * 0.5, z - 0.04, z + 0.04, y0, y1, fc)
 		box(run.x, run.y, z - 0.04, z + 0.04, y0, y0 + t, fc)              # sill rail
 		box(run.x, run.y, z - 0.04, z + 0.04, y1 - t, y1, fc)              # head
-		box(run.x, run.y, z - 0.03, z + 0.05, y0 + 1.05, y0 + 1.05 + t * 0.7, fc)  # guard rail line
+		if y1 - y0 > 1.05 + t:
+			box(run.x, run.y, z - 0.03, z + 0.05, y0 + 1.05, y0 + 1.05 + t * 0.7, fc)
 	if h.has("core"):
 		return
 	# The lift door's frame in the glazing.
@@ -745,7 +773,11 @@ func _residence(tier: int, pal: Array) -> void:
 	var sk: Color = WALNUT if tier != 1 else CHALK.darkened(0.08)
 	box(0.0, 0.1, 0.1, D, 0.0, 0.12, sk)
 	box(W - 0.1, W, 0.1, D, 0.0, 0.12, sk)
-	box(0.0, W, D - 0.1, D, 0.0, 0.12, sk)
+	if _core.has_area():
+		box(0.0, _core.position.x - 0.002, D - 0.1, D, 0.0, 0.12, sk)
+		box(_core.end.x + 0.002, W, D - 0.1, D, 0.0, 0.12, sk)
+	else:
+		box(0.0, W, D - 0.1, D, 0.0, 0.12, sk)
 
 
 ## Plaster (home_wall style 5, with corner shading) on every outer wall the

@@ -341,17 +341,17 @@ func _status_bar() -> Control:
 
 
 func _wire_swipe_exit(frame: Control, handle: Control, rest: Vector2) -> void:
-	var drag := {"on": false, "y0": 0.0, "x0": 0.0}
+	var drag := {"on": false}
 	handle.gui_input.connect(func(ev: InputEvent):
-		if (ev is InputEventScreenTouch or ev is InputEventMouseButton) and ev.pressed:
+		if ev.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		var pointer: bool = ev is InputEventScreenTouch or (ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT)
+		if pointer and ev.pressed:
 			drag["on"] = true
-			drag["y0"] = ev.position.y
-			drag["x0"] = ev.position.x
-		elif (ev is InputEventScreenTouch or ev is InputEventMouseButton) and not ev.pressed and drag["on"]:
+		elif pointer and not ev.pressed and drag["on"]:
 			drag["on"] = false
 			var dy := frame.position.y - rest.y
-			var dx := frame.position.x - rest.x
-			if dy > 90.0 or dx > 120.0:
+			if dy > 90.0:
 				_animate_exit()
 			else:
 				var tw := frame.create_tween().set_parallel()
@@ -359,9 +359,7 @@ func _wire_swipe_exit(frame: Control, handle: Control, rest: Vector2) -> void:
 				tw.tween_property(frame, "modulate:a", 1.0, 0.18)
 		elif (ev is InputEventScreenDrag or ev is InputEventMouseMotion) and drag["on"]:
 			frame.position.y = maxf(rest.y, frame.position.y + ev.relative.y)
-			if rest.x > 60.0:
-				frame.position.x = maxf(rest.x, frame.position.x + maxf(ev.relative.x, 0.0) * 0.65)
-			var pull := maxf((frame.position.y - rest.y) / 260.0, (frame.position.x - rest.x) / 300.0)
+			var pull := (frame.position.y - rest.y) / 260.0
 			frame.modulate.a = clampf(1.0 - pull * 0.55, 0.35, 1.0))
 
 
@@ -889,7 +887,7 @@ func present_sheet(title: String, w: float, h: float) -> VBoxContainer:
 	v.add_child(head)
 	# Older detail screens were laid out for a wide panel: they scroll
 	# rather than clip when the sheet is narrower.
-	var sc := ScrollContainer.new()
+	var sc := TouchScroll.new()
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO

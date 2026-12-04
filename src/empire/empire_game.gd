@@ -2153,14 +2153,14 @@ func _door_assist(move: Vector3) -> Vector3:
 ## the change happens as you cross the threshold, not up to 0.4 s later.
 func _update_indoors() -> void:
 	var ceiling := INF
-	var in_elev := false
+	var cabin: ApartmentElevator
 	if driving == "":
 		var p := player.global_position
 		for id in interiors:
 			var si: ShopInterior = interiors[id]
 			if si.elevator and is_instance_valid(si.elevator) and si.elevator.is_inside_cabin(p):
 				ceiling = si.elevator.global_position.y + si.elevator.cabin_y + ApartmentElevator.CAB_H - 0.05
-				in_elev = true
+				cabin = si.elevator
 				break
 			if si.global_transform.origin.distance_squared_to(p) < 6400.0 and si.contains(p):
 				ceiling = si.global_transform.origin.y + si.H
@@ -2170,24 +2170,32 @@ func _update_indoors() -> void:
 		if ceiling == INF and garage and garage.inside:
 			if garage.lift and garage.lift.is_inside_cabin(p):
 				ceiling = garage.lift.global_position.y + garage.lift.cabin_y + ApartmentElevator.CAB_H - 0.05
-				in_elev = true
+				cabin = garage.lift
 			else:
 				ceiling = garage.global_position.y + VehicleGarage.H - 0.1
 		if ceiling == INF:
 			for el: ApartmentElevator in elevators.values():
 				if el.is_inside_cabin(p):
 					ceiling = el.global_position.y + el.cabin_y + ApartmentElevator.CAB_H - 0.05
-					in_elev = true
+					cabin = el
 					break
 				elif el.is_inside_lobby(p):
 					var at_upper := absf(p.y - (el.global_position.y + el.top_y + 0.95)) < 2.2
 					ceiling = el.global_position.y + (el.top_y + 2.8 if at_upper else ApartmentElevator.LOBBY_H)
 					break
+		if ceiling == INF:
+			for h: Dictionary in _home_rooms:
+				var room := Apartments.to_face(h, p)
+				if room.y > float(h["y0"]) - 0.1 and room.y < float(h["y1"]) \
+						and room.x > float(h["a0"]) and room.x < float(h["a1"]) \
+						and room.z < 0.0 and room.z > -float(h["depth"]):
+					ceiling = p.y + float(h["y1"]) - room.y
+					break
 	player.indoors = ceiling < INF
 	if audio:
 		audio.shelter = 1.0 if player.indoors else (0.6 if driving != "" else 0.0)
 	camera.indoor_ceiling = ceiling
-	camera.in_elevator = in_elev
+	camera.elevator = cabin
 	if atmosphere.rain_fx:
 		atmosphere.rain_fx.sheltered = ceiling < INF
 	var close := camera.cam.global_position.distance_squared_to(player.global_position) < 12.25
@@ -4081,6 +4089,9 @@ func _migrate_penthouse_estate() -> void:
 				"price": SKYPORT_PENTHOUSE, "let": false, "income": 0.0})
 
 
+var _home_rooms: Array[Dictionary] = []
+
+
 ## Build furnished ground lobbies, shafts and working 3D elevators for every apartment.
 func _build_elevators() -> void:
 	var old := get_node_or_null("ApartmentElevators")
@@ -4088,11 +4099,13 @@ func _build_elevators() -> void:
 		remove_child(old)
 		old.queue_free()
 	elevators.clear()
+	_home_rooms.clear()
 	var root := Node3D.new()
 	root.name = "ApartmentElevators"
 	add_child(root)
 	for home in homes():
 		var h: Dictionary = home["h"]
+		_home_rooms.append(h)
 		if not h.has("core"):
 			continue
 		# The pavement outside the home's street door (the lobby floor may sit
